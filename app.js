@@ -2308,6 +2308,8 @@ function allAttendanceEvents({ includeScheduled = false, includePlanned = false 
       sourceEventId: inferredSourceEventIdForMeeting(meeting),
       badgeIds,
       badgeCredits: badgeCreditsForIds(badgeIds, meeting.badgeCredits || {}),
+      activities: Array.isArray(meeting.activities) ? meeting.activities : [],
+      activityBadgeIds: Array.isArray(meeting.activityBadgeIds) ? meeting.activityBadgeIds : [],
       badgeKidIds: complete ? defaultBadgeKidIdsForMeeting(meeting, badgeIds) : {},
       requirementIds: complete ? (meeting.requirementIds || []) : [],
       missingKidIds: state.kids
@@ -2678,7 +2680,7 @@ function applyAttendanceEventToForm(eventId) {
   if (!event) {
     $("#meetingDate").value = today();
     $("#meetingTitle").value = "";
-    $("#meetingNotes").value = "";
+    setRichNoteValue("meetingNotes", "");
     selectedMeetingBadgeIds = new Set();
     selectedMeetingBadgeCredits = new Map();
     renderLogBadgeTiles();
@@ -2689,7 +2691,7 @@ function applyAttendanceEventToForm(eventId) {
   }
   $("#meetingDate").value = event.date || today();
   $("#meetingTitle").value = event.title || "";
-  $("#meetingNotes").value = event.summary || "";
+  setRichNoteValue("meetingNotes", event.summary || "");
   if (linkedMeeting || ref?.type === "logged") {
     const meeting = linkedMeeting || ref.item;
     const badgeIds = meetingCandidateBadgeIds(meeting);
@@ -2920,7 +2922,7 @@ function renderCalendarEventDetail(records, kidById) {
       </section>
       <section class="calendar-detail-section">
         <h4>Itinerary</h4>
-        ${overview ? `<p class="linked-text">${linkifyText(overview)}</p>` : ""}
+        ${overview ? `<p class="linked-text formatted-note">${formatNoteText(overview)}</p>` : ""}
         ${activities.length ? `
           <div class="itinerary-activity-list">
             ${activities.map((activity) => `
@@ -3500,7 +3502,7 @@ function resetPlanningForm() {
   $("#planningEditId").value = "";
   $("#planningDate").value = today();
   $("#planningTitle").value = "";
-  $("#planningNotes").value = "";
+  setRichNoteValue("planningNotes", "");
   $("#planningBadgeSearch").value = "";
   planningBadgeSelection = new Set();
   planningBadgeCredits = new Map();
@@ -3629,7 +3631,7 @@ function renderPlanningCalendarDetail() {
             ${selectedEvent.source === "logged" ? `<button class="text-button" data-remove-meeting="${escapeAttr(selectedEvent.meetingId)}" type="button">Delete</button>` : ""}
           </div>
         </header>
-        ${selectedEvent.summary ? `<p>${escapeHtml(selectedEvent.summary)}</p>` : ""}
+        ${selectedEvent.summary ? `<p class="formatted-note">${formatNoteText(selectedEvent.summary)}</p>` : ""}
         <div class="tag-row">
           <span class="tag ${status.attendance.includes("not") ? "warning" : "earned"}">${escapeHtml(status.attendance)}</span>
           <span class="tag ${status.badges.includes("not") ? "warning" : "earned"}">${escapeHtml(status.badges)}</span>
@@ -3664,7 +3666,7 @@ function renderPlanningCalendarDetail() {
           <button class="text-button" data-remove-plan="${escapeAttr(selected.id)}" type="button">Delete</button>
         </div>
       </header>
-      ${selected.notes ? `<p>${escapeHtml(selected.notes)}</p>` : ""}
+      ${selected.notes ? `<p class="formatted-note">${formatNoteText(selected.notes)}</p>` : ""}
       <div class="tag-row">
         <span class="tag ${status.attendance.includes("not") ? "warning" : "earned"}">${escapeHtml(status.attendance)}</span>
         <span class="tag ${status.badges.includes("not") ? "warning" : "earned"}">${escapeHtml(status.badges)}</span>
@@ -3711,6 +3713,7 @@ function renderNotes() {
   const notesList = $("#notesList");
   const titleInput = $("#noteTitle");
   const contentInput = $("#noteContent");
+  const contentEditor = richNoteEditorFor("noteContent");
   const deleteButton = $("#deletePlannerNote");
   if (!notesList || !titleInput || !contentInput) return;
 
@@ -3723,9 +3726,10 @@ function renderNotes() {
 
   titleInput.disabled = !active;
   contentInput.disabled = !active;
+  if (contentEditor) contentEditor.setAttribute("contenteditable", active ? "true" : "false");
   if (deleteButton) deleteButton.disabled = !active;
   titleInput.value = active?.title || "";
-  contentInput.value = active?.content || "";
+  setRichNoteValue("noteContent", active?.content || "");
 }
 
 function createPlannerNote() {
@@ -3746,6 +3750,7 @@ function createPlannerNote() {
 function scheduleNoteSave() {
   const note = selectedPlannerNote();
   if (!note) return;
+  syncRichNoteSource("noteContent");
   note.title = $("#noteTitle").value.trim() || "Untitled page";
   note.content = $("#noteContent").value;
   note.updatedAt = new Date().toISOString();
@@ -3821,7 +3826,7 @@ function renderItinerary(record, options = {}) {
     </div>
     <article class="itinerary-block">
       <h3>Overview</h3>
-      ${record?.summary || record?.notes ? `<p class="linked-text">${linkifyText(record.summary || record.notes)}</p>` : `<p class="muted">No overview notes yet.</p>`}
+      ${record?.summary || record?.notes ? `<p class="linked-text formatted-note">${formatNoteText(record.summary || record.notes)}</p>` : `<p class="muted">No overview notes yet.</p>`}
     </article>
     <article class="itinerary-block">
       <h3>Badge goals</h3>
@@ -4611,7 +4616,7 @@ function loadPlanIntoForm(plan) {
   $("#planningEditId").value = plan.id;
   $("#planningDate").value = plan.date || today();
   $("#planningTitle").value = plan.title || "";
-  $("#planningNotes").value = plan.notes || "";
+  setRichNoteValue("planningNotes", plan.notes || "");
   $("#planningBadgeSearch").value = "";
   planningBadgeSelection = new Set(plan.badgeIds || []);
   planningBadgeCredits = new Map(Object.entries(badgeCreditsForIds(plan.badgeIds || [], plan.badgeCredits || {})));
@@ -4988,6 +4993,7 @@ function plainTextToHtml(text) {
 }
 
 function chatOpenAiContext(prompt, conversation = chatHistory.slice(-10)) {
+  syncAllRichNoteSources();
   const candidates = chatBadgeCandidates(prompt).slice(0, 8);
   const selectedBadges = [...selectedMeetingBadgeIds]
     .map((id) => state.badges.find((badge) => badge.id === id))
@@ -5380,7 +5386,7 @@ function renderHistory() {
             <button class="text-button" data-remove-meeting="${escapeAttr(meeting.id)}" type="button">Delete</button>
           </div>
         </header>
-        ${meeting.notes ? `<p>${escapeHtml(meeting.notes)}</p>` : ""}
+        ${meeting.notes ? `<p class="formatted-note">${formatNoteText(meeting.notes)}</p>` : ""}
         <div class="tag-row">${badges.map((badge) => `<span class="tag ${complete ? "" : "warning"}">${escapeHtml(badgeCreditTag(badge, displayBadgeCredits))}</span>`).join("") || (complete ? "" : `<span class="tag warning">No badge choices yet</span>`)}</div>
       </article>
     `;
@@ -5522,6 +5528,105 @@ function linkifyText(value) {
     const href = clean.startsWith("http") ? clean : `https://${clean}`;
     return `<a href="${escapeAttr(href)}" target="_blank" rel="noopener noreferrer">${clean}</a>${trailing}`;
   });
+}
+
+function sanitizeRichNoteHtml(value) {
+  const template = document.createElement("template");
+  template.innerHTML = String(value ?? "");
+  const renderNode = (node) => {
+    if (node.nodeType === Node.TEXT_NODE) return escapeHtml(node.nodeValue || "");
+    if (node.nodeType !== Node.ELEMENT_NODE) return "";
+    const children = [...node.childNodes].map(renderNode).join("");
+    const tag = node.tagName.toLowerCase();
+    if (tag === "strong" || tag === "b") return `<strong>${children}</strong>`;
+    if (tag === "em" || tag === "i") return `<em>${children}</em>`;
+    if (tag === "u") return `<u>${children}</u>`;
+    if (tag === "br") return "<br>";
+    if (tag === "div" || tag === "p") return `${children}<br>`;
+    return children;
+  };
+  return [...template.content.childNodes].map(renderNode).join("").replace(/(<br>)+$/g, "");
+}
+
+function legacyNoteMarkupToHtml(value) {
+  return linkifyText(value)
+    .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/\+\+([^+\n]+)\+\+/g, "<u>$1</u>")
+    .replace(/&lt;u&gt;([\s\S]*?)&lt;\/u&gt;/gi, "<u>$1</u>")
+    .replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, "$1<em>$2</em>");
+}
+
+function formatNoteText(value) {
+  const raw = String(value ?? "");
+  if (/<\/?(strong|b|em|i|u|br|div|p)\b/i.test(raw)) return sanitizeRichNoteHtml(raw);
+  return legacyNoteMarkupToHtml(raw);
+}
+
+function richNoteEditorFor(sourceId) {
+  return document.querySelector(`[data-note-editor-for="${sourceId}"]`);
+}
+
+function setRichNoteValue(sourceId, value = "") {
+  const source = $(`#${sourceId}`);
+  const editor = richNoteEditorFor(sourceId);
+  if (source) source.value = String(value ?? "");
+  if (editor) editor.innerHTML = formatNoteText(value);
+}
+
+function syncRichNoteSource(sourceId, { dispatch = false } = {}) {
+  const source = $(`#${sourceId}`);
+  const editor = richNoteEditorFor(sourceId);
+  if (!source || !editor) return;
+  source.value = sanitizeRichNoteHtml(editor.innerHTML);
+  if (dispatch) source.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+function syncAllRichNoteSources() {
+  $$("[data-note-editor-for]").forEach((editor) => syncRichNoteSource(editor.dataset.noteEditorFor));
+}
+
+function initializeRichNoteEditors() {
+  $$("[data-note-editor-for]").forEach((editor) => {
+    const sourceId = editor.dataset.noteEditorFor;
+    const source = $(`#${sourceId}`);
+    if (!source) return;
+    editor.innerHTML = formatNoteText(source.value);
+    editor.addEventListener("input", () => syncRichNoteSource(sourceId, { dispatch: true }));
+    editor.addEventListener("blur", () => syncRichNoteSource(sourceId, { dispatch: true }));
+  });
+}
+
+function applyNoteFormat(target, format) {
+  const editor = target?.matches?.("[data-note-editor-for]") ? target : richNoteEditorFor(target?.id || target);
+  if (!editor || editor.getAttribute("contenteditable") === "false") return;
+  editor.focus();
+  if (format === "tab") {
+    document.execCommand("insertHTML", false, "&nbsp;&nbsp;&nbsp;&nbsp;");
+  } else {
+    const command = format === "bold" ? "bold" : format === "italic" ? "italic" : format === "underline" ? "underline" : "";
+    if (!command) return;
+    document.execCommand(command, false, null);
+  }
+  syncRichNoteSource(editor.dataset.noteEditorFor, { dispatch: true });
+}
+
+function handleRichNoteKeydown(event) {
+  const editor = event.target.closest("[data-note-editor-for]");
+  if (!editor) return;
+  const key = event.key.toLowerCase();
+  const shortcut =
+    (event.ctrlKey || event.metaKey) &&
+    !event.altKey &&
+    (key === "b" || key === "i" || key === "u");
+  if (shortcut) {
+    event.preventDefault();
+    applyNoteFormat(editor, key === "b" ? "bold" : key === "i" ? "italic" : "underline");
+    return;
+  }
+  if (event.key === "Tab") {
+    event.preventDefault();
+    applyNoteFormat(editor, "tab");
+  }
 }
 
 function resetBadgeForm() {
@@ -5682,6 +5787,12 @@ function removeKidAndConnectedData(kidId) {
 }
 
 document.addEventListener("click", (event) => {
+  const noteTool = event.target.closest("[data-note-target][data-note-format]");
+  if (noteTool) {
+    event.preventDefault();
+    return;
+  }
+
   const tabTarget = event.target.closest("[data-tab-target]");
   if (tabTarget) switchTab(tabTarget.dataset.tabTarget);
 
@@ -5913,6 +6024,13 @@ document.addEventListener("click", (event) => {
   }
 });
 
+document.addEventListener("mousedown", (event) => {
+  const noteTool = event.target.closest("[data-note-target][data-note-format]");
+  if (!noteTool) return;
+  event.preventDefault();
+  applyNoteFormat($(`#${noteTool.dataset.noteTarget}`), noteTool.dataset.noteFormat);
+}, true);
+
 document.addEventListener("dblclick", (event) => {
   const attendanceEvent = event.target.closest("[data-attendance-event]");
   if (attendanceEvent) {
@@ -5934,6 +6052,8 @@ document.addEventListener("dblclick", (event) => {
 });
 
 document.addEventListener("keydown", (event) => {
+  handleRichNoteKeydown(event);
+  if (event.defaultPrevented) return;
   if (!["Enter", " "].includes(event.key)) return;
   const attendanceEvent = event.target.closest("[data-attendance-event]");
   if (attendanceEvent) {
@@ -5945,13 +6065,14 @@ document.addEventListener("keydown", (event) => {
   if (!planningDate || event.target.closest("[data-planning-plan], [data-planning-event]")) return;
   event.preventDefault();
   selectPlanningCalendarDate(planningDate.dataset.planningDate);
-});
+}, true);
 
 setDefaultMeetingDate();
 $("#planningDate").value = today();
 
 $("#meetingForm").addEventListener("submit", (event) => {
   event.preventDefault();
+  syncAllRichNoteSources();
   const pendingBadgeIds = [...selectedMeetingBadgeIds];
   const pendingBadgeCredits = badgeCreditsFromSelection(selectedMeetingBadgeIds, selectedMeetingBadgeCredits);
   const attendanceDraft = collectAttendanceDraftFromGrid();
@@ -5960,6 +6081,8 @@ $("#meetingForm").addEventListener("submit", (event) => {
   const sourceEvent = eventSnapshot(sourceEventId);
   const sourceRef = eventRefById(sourceEventId);
   const linkedMeeting = linkedMeetingForEventId(sourceEventId);
+  const sourceActivities = Array.isArray(sourceEvent?.activities) ? [...sourceEvent.activities] : [];
+  const sourceActivityBadgeIds = Array.isArray(sourceEvent?.activityBadgeIds) ? [...sourceEvent.activityBadgeIds] : [];
   if (!state.kids.length) return showToast("Add Embers before submitting attendance.");
   if (!sourceEvent) return showToast("Choose a calendar event first.");
   if (!presentKidIds.length) return showToast("Mark at least one Ember present.");
@@ -5978,6 +6101,8 @@ $("#meetingForm").addEventListener("submit", (event) => {
     meeting.pendingBadgeIds = pendingBadgeIds;
     meeting.pendingBadgeCredits = pendingBadgeCredits;
     meeting.pendingBadgeKidIds = attendanceDraft.badgeKidIds;
+    meeting.activities = sourceActivities.length ? sourceActivities : (Array.isArray(meeting.activities) ? meeting.activities : []);
+    meeting.activityBadgeIds = sourceActivityBadgeIds.length ? sourceActivityBadgeIds : (Array.isArray(meeting.activityBadgeIds) ? meeting.activityBadgeIds : []);
     if (!meetingIsComplete(meeting)) {
       meeting.badgeIds = [];
       meeting.badgeCredits = {};
@@ -5997,6 +6122,8 @@ $("#meetingForm").addEventListener("submit", (event) => {
       presentKidIds,
       attendanceStatus: attendanceDraft.statusByKid,
       pendingBadgeKidIds: attendanceDraft.badgeKidIds,
+      activities: sourceActivities,
+      activityBadgeIds: sourceActivityBadgeIds,
       patrolPoints: collectPatrolPoints(),
       emberPoints: collectEmberPoints(),
       sourceEventId,
@@ -6124,6 +6251,7 @@ $("#badgeForm").addEventListener("submit", (event) => {
 
 $("#planningForm").addEventListener("submit", (event) => {
   event.preventDefault();
+  syncAllRichNoteSources();
   readPlanningActivityInputs();
   syncPlanningActivitySlots();
   const id = $("#planningEditId").value || uid("plan");
@@ -6149,6 +6277,10 @@ $("#planningForm").addEventListener("submit", (event) => {
   planningCalendarCursor = startOfMonth(new Date(`${plan.date}T12:00:00`));
   saveState();
   resetPlanningForm();
+  selectedPlanningPlanId = plan.id;
+  selectedPlanningEventId = "";
+  selectedPlanningDate = "";
+  planningCalendarCursor = startOfMonth(new Date(`${plan.date}T12:00:00`));
   renderPlanning();
   showToast(existingIndex >= 0 ? "Weekly plan updated." : "Weekly plan saved.");
 });
@@ -6700,6 +6832,7 @@ $("#chatForm").addEventListener("submit", async (event) => {
 });
 
 $("#chatUseMeeting").addEventListener("click", () => {
+  syncAllRichNoteSources();
   const selectedBadges = [...selectedMeetingBadgeIds]
     .map((id) => state.badges.find((badge) => badge.id === id)?.name)
     .filter(Boolean);
@@ -7242,6 +7375,7 @@ if ("ResizeObserver" in window) {
   meetingForm?.querySelectorAll(".surface:nth-child(1), .surface:nth-child(3)").forEach((surface) => meetingPanelObserver.observe(surface));
 }
 
+initializeRichNoteEditors();
 renderAll();
 resetChatMessages();
 if (appScriptSyncSettings().trackerCode && appScriptSyncSettings().pin) {

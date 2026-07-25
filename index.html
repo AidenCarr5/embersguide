@@ -159,10 +159,17 @@
                 <input id="meetingTitle" name="title" type="text" placeholder="Cookie night, camp day, park walk" required />
               </label>
             </div>
-            <label>
-              Notes
-              <textarea id="meetingNotes" name="notes" rows="4" placeholder="What happened, supplies used, guest leader, or exceptions"></textarea>
-            </label>
+            <div class="rich-note-field">
+              <span>Notes</span>
+              <span class="note-toolbar" role="toolbar" aria-label="Notes formatting">
+                <button class="note-tool" data-note-target="meetingNotes" data-note-format="bold" type="button" title="Bold (Ctrl+B)">B</button>
+                <button class="note-tool is-italic" data-note-target="meetingNotes" data-note-format="italic" type="button" title="Italic (Ctrl+I)">I</button>
+                <button class="note-tool is-underlined" data-note-target="meetingNotes" data-note-format="underline" type="button" title="Underline (Ctrl+U)">U</button>
+                <button class="note-tool" data-note-target="meetingNotes" data-note-format="tab" type="button" title="Indent">Tab</button>
+              </span>
+              <textarea id="meetingNotes" class="rich-note-source hidden" name="notes"></textarea>
+              <div class="rich-note-editor" data-note-editor-for="meetingNotes" contenteditable="true" role="textbox" aria-label="Notes" aria-multiline="true" tabindex="0" data-placeholder="What happened, supplies used, guest leader, or exceptions"></div>
+            </div>
           </section>
 
           <section class="surface">
@@ -224,10 +231,17 @@
                   <input id="planningTitle" type="text" placeholder="Friendship night, camp prep, service project" required />
                 </label>
               </div>
-              <label>
-                Plan notes
-                <textarea id="planningNotes" rows="4" placeholder="Activities, supplies, patrol jobs, leader notes, reminders"></textarea>
-              </label>
+              <div class="rich-note-field">
+                <span>Plan notes</span>
+                <span class="note-toolbar" role="toolbar" aria-label="Plan notes formatting">
+                  <button class="note-tool" data-note-target="planningNotes" data-note-format="bold" type="button" title="Bold (Ctrl+B)">B</button>
+                  <button class="note-tool is-italic" data-note-target="planningNotes" data-note-format="italic" type="button" title="Italic (Ctrl+I)">I</button>
+                  <button class="note-tool is-underlined" data-note-target="planningNotes" data-note-format="underline" type="button" title="Underline (Ctrl+U)">U</button>
+                  <button class="note-tool" data-note-target="planningNotes" data-note-format="tab" type="button" title="Indent">Tab</button>
+                </span>
+                <textarea id="planningNotes" class="rich-note-source hidden"></textarea>
+                <div class="rich-note-editor" data-note-editor-for="planningNotes" contenteditable="true" role="textbox" aria-label="Plan notes" aria-multiline="true" tabindex="0" data-placeholder="Activities, supplies, patrol jobs, leader notes, reminders"></div>
+              </div>
               <div class="section-heading">
                 <h3>Badges to work toward <span class="optional-label">Optional</span></h3>
                 <div class="picker-controls">
@@ -279,7 +293,14 @@
             </aside>
             <section class="notes-editor">
               <input id="noteTitle" class="note-title-input" type="text" placeholder="Page title" />
-              <textarea id="noteContent" class="note-content-input" placeholder="Type notes here"></textarea>
+              <div class="note-toolbar" role="toolbar" aria-label="Note page formatting">
+                <button class="note-tool" data-note-target="noteContent" data-note-format="bold" type="button" title="Bold (Ctrl+B)">B</button>
+                <button class="note-tool is-italic" data-note-target="noteContent" data-note-format="italic" type="button" title="Italic (Ctrl+I)">I</button>
+                <button class="note-tool is-underlined" data-note-target="noteContent" data-note-format="underline" type="button" title="Underline (Ctrl+U)">U</button>
+                <button class="note-tool" data-note-target="noteContent" data-note-format="tab" type="button" title="Indent">Tab</button>
+              </div>
+              <textarea id="noteContent" class="rich-note-source hidden"></textarea>
+              <div class="note-content-input rich-note-editor" data-note-editor-for="noteContent" contenteditable="true" role="textbox" aria-label="Note content" aria-multiline="true" tabindex="0" data-placeholder="Type notes here"></div>
             </section>
           </div>
         </section>

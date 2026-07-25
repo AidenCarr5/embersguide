@@ -184,6 +184,75 @@ h3 {
   padding-inline: 4px;
 }
 
+.rich-note-field {
+  display: grid;
+  gap: 8px;
+}
+
+.note-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.note-tool {
+  min-width: 34px;
+  min-height: 32px;
+  padding: 4px 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  color: var(--guide-blue-dark);
+  background: #fff;
+  font-weight: 900;
+}
+
+.note-tool:hover {
+  border-color: var(--guide-blue-dark);
+  background: var(--mist);
+}
+
+.note-tool.is-italic {
+  font-style: italic;
+}
+
+.note-tool.is-underlined {
+  text-decoration: underline;
+}
+
+.formatted-note {
+  white-space: pre-wrap;
+}
+
+.rich-note-editor {
+  width: 100%;
+  min-height: 104px;
+  max-height: 320px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: #fff;
+  color: var(--ink);
+  padding: 10px 11px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+}
+
+.rich-note-editor:focus {
+  outline: 2px solid color-mix(in srgb, var(--guide-blue-dark) 35%, transparent);
+  outline-offset: 2px;
+}
+
+.rich-note-editor:empty::before {
+  content: attr(data-placeholder);
+  color: var(--muted);
+  pointer-events: none;
+}
+
+.rich-note-editor[contenteditable="false"] {
+  color: var(--muted);
+  background: var(--mist);
+}
+
 main {
   padding: 22px clamp(16px, 4vw, 44px) 44px;
 }
@@ -654,8 +723,8 @@ body.login-mode main {
 
 .note-content-input {
   min-height: 520px;
+  max-height: none;
   padding: 18px;
-  resize: vertical;
   line-height: 1.55;
   background:
     linear-gradient(#fff 31px, rgba(200, 220, 228, 0.48) 32px),
