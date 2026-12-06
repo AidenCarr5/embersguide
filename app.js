@@ -40,6 +40,8 @@ function makeBadge(id, area, name, requiredCount, requirementTitles, options = {
     area,
     name,
     requiredCount,
+    ...(options.maxCredits ? { maxCredits: options.maxCredits } : {}),
+    ...(options.criteriaCustomized ? { criteriaCustomized: true } : {}),
     imageUrl: options.imageUrl || "",
     progressMode: options.progressMode === "criteria" ? "criteria" : "events",
     requirements: requirementTitles.map((title) => ({
@@ -62,6 +64,31 @@ const BRANCHES = {
 };
 
 const DEFAULT_BRANCH = "embers";
+
+const BRANCH_CREDIT_LIMITS = {
+  embers: { requiredCount: 6, maxCredits: 10 },
+  guides: { requiredCount: 8, maxCredits: 12 },
+};
+const SINGLE_CREDIT_AWARD_AREAS = new Set(["Camp Awards", "Insignia & Awards", "Discovery Badges"]);
+
+function positiveCreditCount(value, fallback) {
+  const count = Number(value);
+  return Number.isSafeInteger(count) && count > 0 ? count : fallback;
+}
+
+function officialCreditLimits(branch, badge) {
+  const limits = BRANCH_CREDIT_LIMITS[branch];
+  if (!limits) return null;
+  if (badge.name === "Take Action") return { requiredCount: 3, maxCredits: 3, fixed: true };
+  if (badge.area === "Take Action" && badge.name === "Your Action") return { requiredCount: 3, maxCredits: 6, fixed: true };
+  if (badge.area === "Take Action" && ["Your Voice", "Your Choice"].includes(badge.name)) {
+    return branch === "embers"
+      ? { requiredCount: 5, maxCredits: 8, fixed: true }
+      : { requiredCount: 7, maxCredits: 10, fixed: true };
+  }
+  if (SINGLE_CREDIT_AWARD_AREAS.has(badge.area)) return { requiredCount: 1, maxCredits: 1, fixed: true };
+  return limits;
+}
 
 function branchValue(value) {
   const key = String(value || "").trim().toLowerCase();
@@ -280,7 +307,22 @@ function branchOfficialSiteBadges(branchKey) {
 }
 
 function officialSiteBadges(branchKey = currentBranchKey()) {
-  return branchOfficialSiteBadges(branchValue(branchKey));
+  const branch = branchValue(branchKey);
+  return branchOfficialSiteBadges(branch).map((badge) => {
+    const limits = officialCreditLimits(branch, badge);
+    if (!limits) return badge;
+    if (badge.name === badge.area && badge.name !== "Take Action") {
+      return { ...badge, themeBadgeRollup: true };
+    }
+    return {
+      ...makeBadge(badge.id, badge.area, badge.name, limits.requiredCount, meetingCreditTitles(limits.maxCredits), {
+        imageUrl: badge.imageUrl,
+        maxCredits: limits.maxCredits,
+      }),
+      ...(limits.fixed ? { fixedCreditLimit: true } : {}),
+      legacyRequiredCount: badge.requiredCount,
+    };
+  });
 }
 
 function officialBadgeByName() {
@@ -295,11 +337,23 @@ function officialBadgesWithSavedCriteria(previousBadges = [], branchKey = curren
   const savedById = new Map(previousBadges.filter((badge) => String(badge.id || "").startsWith("site-")).map((badge) => [badge.id, badge]));
   return officialSiteBadges(branchKey).map((badge) => {
     const saved = savedById.get(badge.id);
-    if (!saved || isProgramAreaBadge(badge)) return badge;
+    if (!saved || badge.themeBadgeRollup || hasFixedBadgeCreditLimit(badge)) return badge;
+    const customized = saved.criteriaCustomized === true;
+    const maxCredits = customized ? positiveCreditCount(saved.maxCredits, badge.maxCredits) : badge.maxCredits;
+    const legacyThreshold = positiveCreditCount(saved.requiredCount, badge.requiredCount);
+    const previouslyEdited = !saved.maxCredits && legacyThreshold !== (badge.legacyRequiredCount ?? badge.requiredCount);
+    const requirements = Array.isArray(saved.requirements) && (customized || previouslyEdited
+      || (saved.requirements.length && saved.requirements.some((item) => !/^Meeting credit \d+$/.test(item.title)) && badge.name !== badge.area))
+      ? saved.requirements : badge.requirements;
+    const progressMode = (customized || previouslyEdited || badge.name !== badge.area) && saved.progressMode === "criteria" ? "criteria" : badge.progressMode;
+    const max = progressMode === "criteria" ? Math.min(maxCredits ?? requirements.length, requirements.length) : maxCredits ?? requirements.length;
     return {
       ...badge,
-      requiredCount: badge.requiredCount,
-      requirements: Array.isArray(saved.requirements) && saved.requirements.length >= badge.requiredCount ? saved.requirements : badge.requirements,
+      maxCredits,
+      requiredCount: (customized || previouslyEdited) && legacyThreshold <= max ? legacyThreshold : badge.requiredCount,
+      progressMode,
+      requirements,
+      criteriaCustomized: customized || previouslyEdited,
     };
   });
 }
@@ -430,9 +484,6 @@ let selectedMeetingBadgeIds = new Set();
 let selectedMeetingBadgeCredits = new Map();
 let planningBadgeSelection = new Set();
 let planningBadgeCredits = new Map();
-let planningActivities = [];
-let planningActivityBadgeOrder = [];
-let planningActivityOrderWasMoved = false;
 let itineraryReturnTab = "planning";
 let chatHistory = [];
 let kidBadgeMode = "progress";
@@ -551,9 +602,27 @@ function looksLikeTrackerPayload(value) {
   return hasCoreArrays && (hasTrackerSettings || hasTrackerCollections);
 }
 
+function withLegacyActivitiesInNotes(record, field) {
+  if (record.activityNotesMerged || !Array.isArray(record.activities)) return record;
+  const activities = record.activities.map((item) => String(item || "").trim()).filter(Boolean);
+  if (!activities.length) return record;
+  const plainToHtml = (text) => escapeHtml(text).replace(/\r?\n/g, "<br>");
+  const existing = sanitizeRichNoteHtml(formatNoteText(record[field] || "")).replace(/\r?\n/g, "<br>");
+  return {
+    ...record,
+    [field]: [existing, activities.map(plainToHtml).join("<br><br>")].filter(Boolean).join("<br><br>"),
+    activityNotesMerged: true,
+  };
+}
+
 function remapToOfficialBadges(data, previousBadges = []) {
   const officialBadges = officialBadgesWithSavedCriteria(previousBadges, data.settings?.branch);
-  const customBadges = previousBadges.filter(isCustomBadge);
+  const limits = BRANCH_CREDIT_LIMITS[data.settings?.branch];
+  const customBadges = previousBadges.filter(isCustomBadge).map((badge) => (
+    limits && !badge.maxCredits && !isCriteriaBadge(badge)
+      ? { ...badge, maxCredits: Math.max(limits.maxCredits, positiveCreditCount(badge.requiredCount, limits.requiredCount)) }
+      : badge
+  ));
   const allBadges = [...officialBadges, ...customBadges];
   const officialById = new Map(officialBadges.map((badge) => [badge.id, badge]));
   const allById = new Map(allBadges.map((badge) => [badge.id, badge]));
@@ -616,16 +685,16 @@ function remapToOfficialBadges(data, previousBadges = []) {
       return {
         ...credit,
         badgeId,
-        requirementIds: mappedRequirementIds([badgeId], (credit.requirementIds || []).length),
+        requirementIds: badgeId === credit.badgeId ? (credit.requirementIds || [])
+          : mappedRequirementIds([badgeId], (credit.requirementIds || []).length),
       };
     }).filter(Boolean),
-    meetings: (data.meetings || []).map(mapEvent),
-    attendanceRecords: (data.attendanceRecords || []).map(mapEvent),
-    scheduledEvents: (data.scheduledEvents || []).map(mapEvent),
+    meetings: (data.meetings || []).map((meeting) => mapEvent(withLegacyActivitiesInNotes(meeting, "notes"))),
+    attendanceRecords: (data.attendanceRecords || []).map((record) => mapEvent(withLegacyActivitiesInNotes(record, "summary"))),
+    scheduledEvents: (data.scheduledEvents || []).map((event) => mapEvent(withLegacyActivitiesInNotes(event, "summary"))),
     weeklyPlans: (data.weeklyPlans || []).map((plan) => ({
-      ...plan,
+      ...withLegacyActivitiesInNotes(plan, "notes"),
       badgeIds: mappedBadgeIds(plan.badgeIds || []),
-      activities: Array.isArray(plan.activities) ? plan.activities.map((activity) => String(activity || "")) : [],
     })),
     cookieTracker: data.cookieTracker || { rows: {}, grocery: {} },
   };
@@ -1664,7 +1733,11 @@ function compareKidsForBadges(a, b) {
 }
 
 function patrolOptions(current = "") {
-  return [...new Set(["Dryads", "Lares", "Elves", "Leprechauns", "Fairies", "Nymphs", "Gnomes", "Pixies", "Kelpies", "Sprites", ...state.kids.map((kid) => kid.patrol).filter(Boolean), current].filter((patrol) => patrol && patrol !== OTHER_PATROL_VALUE))]
+  const presets = currentBranchKey() === "guides"
+    ? ["Bluebell", "Clover", "Daffodil", "Daisy", "Forget-Me-Not", "Holly", "Lily of the Valley", "Pansy", "Poppy", "Red Rose", "Shamrock", "Thistle", "Trillium", "Violet",
+      "Bluebird", "Canary", "Kingfisher", "Oriole", "Robin", "Scarlet Tanager", "Swallow"]
+    : ["Dryads", "Lares", "Elves", "Leprechauns", "Fairies", "Nymphs", "Gnomes", "Pixies", "Kelpies", "Sprites"];
+  return [...new Set([...presets, ...state.kids.map((kid) => kid.patrol), current].filter((patrol) => patrol && patrol !== OTHER_PATROL_VALUE))]
     .sort((a, b) => a.localeCompare(b));
 }
 
@@ -1841,12 +1914,25 @@ function badgeImageSrc(badge) {
 }
 
 function isProgramAreaBadge(badge) {
-  return badge.area && badge.name === badge.area;
+  return badge.area && badge.name === badge.area && !badge.maxCredits;
+}
+
+function isFixedTakeActionBadge(badge) {
+  return badge.name === "Take Action" && hasFixedBadgeCreditLimit(badge);
+}
+
+function hasFixedBadgeCreditLimit(badge) {
+  return badge.fixedCreditLimit === true && !isCustomBadge(badge);
+}
+
+function badgeProgressMax(badge) {
+  return positiveCreditCount(badge.maxCredits, badge.requirements.length || 1);
 }
 
 function badgeEarnLabel(badge) {
-  const needed = Number(badge.requiredCount) || (badge.requirements || []).length || 1;
+  const needed = positiveCreditCount(badge.requiredCount, badgeProgressMax(badge));
   if (isProgramAreaBadge(badge)) return `${needed} of ${(badge.requirements || []).length} badges`;
+  if (badge.maxCredits) return `${needed} to earn · ${badgeProgressMax(badge)} max credits`;
   return `${needed} ${needed === 1 ? "event" : "events"} to earn`;
 }
 
@@ -1940,11 +2026,12 @@ function defaultBadgeKidIdsForMeeting(meeting = {}, badgeIds = meetingCandidateB
 
 function badgeCreditMax(badge) {
   if (!badge || isProgramAreaBadge(badge)) return 1;
+  if (badge.maxCredits) return badgeProgressMax(badge);
   return Math.max(1, Math.min(Number(badge.requiredCount) || badge.requirements.length || 1, badge.requirements.length || 1));
 }
 
 function badgeCreditValue(badge, value) {
-  return Math.max(1, Math.min(Number(value) || 1, badgeCreditMax(badge)));
+  return Math.min(positiveCreditCount(value, 1), badgeCreditMax(badge));
 }
 
 function badgeCreditsForIds(badgeIds, credits = {}) {
@@ -2112,9 +2199,9 @@ function setBadgeHandedOut(kidId, badgeId, handedOut) {
 
 function setManualBadgeCount(kidId, badgeId, count) {
   const badge = state.badges.find((item) => item.id === badgeId);
-  if (!badge) return;
-  const max = isProgramAreaBadge(badge) ? badge.requirements.length : Math.min(Number(badge.requiredCount) || badge.requirements.length, badge.requirements.length);
-  const target = Math.max(0, Math.min(Number(count) || 0, max));
+  if (!badge || badge.themeBadgeRollup) return;
+  const max = badge.maxCredits || (isProgramAreaBadge(badge) ? badge.requirements.length : badgeCreditMax(badge));
+  const target = Math.min(positiveCreditCount(count, 0), max);
   const delta = target - automaticBadgeCount(kidId, badge);
   const key = manualAdjustmentKey(kidId, badgeId);
   state.manualBadgeAdjustments = state.manualBadgeAdjustments || {};
@@ -2128,18 +2215,18 @@ function automaticBadgeCredits(kidId, badge, throughDate = null) {
     if (credit.kidId !== kidId || credit.badgeId !== badge.id) return;
     (credit.requirementIds || []).forEach((id) => baselineIds.push(id));
   });
-  const baselineRequirements = badge.requirements.filter((requirement) => baselineIds.includes(requirement.id));
+  const requirementsById = new Map(badge.requirements.map((requirement) => [requirement.id, requirement]));
+  const baselineRequirements = [...new Set(baselineIds)].map((id) => requirementsById.get(id) || { id, title: "Previously recorded credit" });
+  // Take Action keeps its separate three-credit rule, including credit from its themes.
+  const relatedBadges = isFixedTakeActionBadge(badge)
+    ? state.badges.filter((item) => item.id !== badge.id && item.area === badge.area && !isCustomBadge(item))
+    : [];
+  const creditForEvent = (event, item) => eventCreditsKidForBadge(event, kidId, item.id) ? badgeCreditCount(event, item) : 0;
   const eventCredits = allAttendanceEvents({ includeScheduled: true })
     .sort((a, b) => String(a.date).localeCompare(String(b.date)))
-    .filter((event) => {
-      if (throughDate && String(event.date) > throughDate) return false;
-      return (event.badgeIds || []).includes(badge.id);
-    })
-    .filter((event) => {
-      return eventCreditsKidForBadge(event, kidId, badge.id);
-    })
+    .filter((event) => !throughDate || String(event.date) <= throughDate)
     .flatMap((event) => {
-      const count = badgeCreditCount(event, badge);
+      const count = Math.max(creditForEvent(event, badge), relatedBadges.reduce((sum, item) => sum + creditForEvent(event, item), 0));
       return Array.from({ length: count }, (_, index) => ({
         id: `${badge.id}-event-${event.id}-${index + 1}`,
         title: `Event credit ${count > 1 ? index + 1 : ""}: ${event.title || formatDate(event.date) || "Untitled event"}`.replace("  ", " "),
@@ -2148,27 +2235,25 @@ function automaticBadgeCredits(kidId, badge, throughDate = null) {
   return [...baselineRequirements, ...eventCredits];
 }
 
+function earnedThemeBadges(kidId, badge, throughDate = null) {
+  const relatedNames = new Set(badge.requirements.map((requirement) => requirement.title.trim().toLowerCase()));
+  return state.badges
+    .filter((item) => item.area === badge.area && !isProgramAreaBadge(item) && relatedNames.has(item.name.trim().toLowerCase()))
+    .filter((item) => badgeProgress(kidId, item, throughDate).earned);
+}
+
 function automaticBadgeCount(kidId, badge, throughDate = null) {
-  if (isProgramAreaBadge(badge)) {
-    const relatedNames = new Set(badge.requirements.map((requirement) => requirement.title.trim().toLowerCase()));
-    return state.badges
-      .filter((item) => item.area === badge.area && !isProgramAreaBadge(item) && relatedNames.has(item.name.trim().toLowerCase()))
-      .filter((item) => badgeProgress(kidId, item, throughDate).earned)
-      .length;
-  }
-  const needed = Math.min(Number(badge.requiredCount) || badge.requirements.length, badge.requirements.length);
-  return Math.min(automaticBadgeCredits(kidId, badge, throughDate).length, needed);
+  return isProgramAreaBadge(badge)
+    ? earnedThemeBadges(kidId, badge, throughDate).length
+    : automaticBadgeCredits(kidId, badge, throughDate).length;
 }
 
 function badgeProgress(kidId, badge, throughDate = null) {
   if (isProgramAreaBadge(badge)) {
     const needed = Math.min(Number(badge.requiredCount) || 2, badge.requirements.length);
-    const relatedNames = new Set(badge.requirements.map((requirement) => requirement.title.trim().toLowerCase()));
-    const relatedBadges = state.badges.filter((item) => item.area === badge.area && !isProgramAreaBadge(item) && relatedNames.has(item.name.trim().toLowerCase()));
-    const automaticCompleted = relatedBadges
-      .filter((item) => badgeProgress(kidId, item, throughDate).earned)
-      .map((item) => ({ id: item.id, title: item.name }));
-    const adjustedCount = Math.max(0, Math.min(automaticCompleted.length + manualBadgeAdjustment(kidId, badge.id), badge.requirements.length));
+    const automaticCompleted = earnedThemeBadges(kidId, badge, throughDate).map((item) => ({ id: item.id, title: item.name }));
+    const adjustment = badge.themeBadgeRollup ? 0 : manualBadgeAdjustment(kidId, badge.id);
+    const adjustedCount = Math.max(0, Math.min(automaticCompleted.length + adjustment, badge.requirements.length));
     const completed = automaticCompleted.slice(0, adjustedCount);
     while (completed.length < adjustedCount) completed.push({ id: `${badge.id}-manual-${completed.length + 1}`, title: "Manual adjustment" });
     const earned = adjustedCount >= needed && needed > 0;
@@ -2181,23 +2266,24 @@ function badgeProgress(kidId, badge, throughDate = null) {
       percent: needed ? Math.min(100, Math.round((adjustedCount / needed) * 100)) : 0,
     };
   }
-  const needed = Math.min(Number(badge.requiredCount) || badge.requirements.length, badge.requirements.length);
+  const max = badge.maxCredits || (isCriteriaBadge(badge) ? badge.requirements.length : badgeCreditMax(badge));
+  const needed = Math.min(positiveCreditCount(badge.requiredCount, max), max);
   if (isCriteriaBadge(badge)) {
     const selectedIds = new Set(selectedCriteriaIds(kidId, badge));
-    const completed = badge.requirements.filter((requirement) => selectedIds.has(requirement.id));
+    const completed = badge.requirements.filter((requirement) => selectedIds.has(requirement.id)).slice(0, max);
     const completedCount = completed.length;
     const earned = completedCount >= needed && needed > 0;
     return {
       completed,
       completedCount,
       needed,
-      displayMax: badge.requirements.length,
+      displayMax: max,
       earned,
       percent: needed ? Math.min(100, Math.round((completedCount / needed) * 100)) : 0,
     };
   }
   const automaticCompleted = automaticBadgeCredits(kidId, badge, throughDate);
-  const adjustedCount = Math.max(0, Math.min(automaticCompleted.length + manualBadgeAdjustment(kidId, badge.id), needed));
+  const adjustedCount = Math.max(0, Math.min(automaticCompleted.length + manualBadgeAdjustment(kidId, badge.id), max));
   const completed = automaticCompleted.slice(0, adjustedCount);
   while (completed.length < adjustedCount) completed.push({ id: `${badge.id}-manual-${completed.length + 1}`, title: "Manual adjustment" });
   const earned = adjustedCount >= needed && needed > 0;
@@ -2205,7 +2291,7 @@ function badgeProgress(kidId, badge, throughDate = null) {
     completed,
     completedCount: adjustedCount,
     needed,
-    displayMax: needed,
+    displayMax: max,
     earned,
     percent: needed ? Math.min(100, Math.round((adjustedCount / needed) * 100)) : 0,
   };
@@ -2220,7 +2306,7 @@ function earnedDate(kidId, badge) {
 }
 
 function attendanceRate(kidId) {
-  const records = allAttendanceEvents();
+  const records = recordedAttendanceEvents();
   if (!records.length) return "0%";
   const present = records.filter((record) => !record.missingKidIds.includes(kidId)).length;
   return `${Math.round((present / records.length) * 100)}%`;
@@ -2236,13 +2322,13 @@ function inferredSourceEventIdForMeeting(meeting = {}) {
   if (!meeting.date || !title) return "";
   const plan = (state.weeklyPlans || []).find((item) => item.date === meeting.date && normalizedEventTitle(item.title) === title);
   if (plan) return `planned-${plan.id}`;
-  const scheduled = (state.scheduledEvents || []).find((item) => item.date === meeting.date && normalizedEventTitle(item.title) === title);
+  const scheduled = [...(state.scheduledEvents || []), ...(state.attendanceRecords || [])]
+    .find((item) => item.date === meeting.date && normalizedEventTitle(item.title) === title);
   return scheduled?.id || "";
 }
 
 function plannedMeetingHasAttendance(plan = {}) {
-  const sourceId = `planned-${plan.id}`;
-  return state.meetings.some((meeting) => meeting.attendanceSubmittedAt && inferredSourceEventIdForMeeting(meeting) === sourceId);
+  return Boolean(linkedMeetingForEventId(`planned-${plan.id}`));
 }
 
 function scheduledBadgeStats() {
@@ -2308,12 +2394,10 @@ function allAttendanceEvents({ includeScheduled = false, includePlanned = false 
       sourceEventId: inferredSourceEventIdForMeeting(meeting),
       badgeIds,
       badgeCredits: badgeCreditsForIds(badgeIds, meeting.badgeCredits || {}),
-      activities: Array.isArray(meeting.activities) ? meeting.activities : [],
-      activityBadgeIds: Array.isArray(meeting.activityBadgeIds) ? meeting.activityBadgeIds : [],
-      badgeKidIds: complete ? defaultBadgeKidIdsForMeeting(meeting, badgeIds) : {},
+      badgeKidIds: complete ? defaultBadgeKidIdsForMeeting({ ...meeting, pendingBadgeKidIds: {} }, badgeIds) : {},
       requirementIds: complete ? (meeting.requirementIds || []) : [],
       missingKidIds: state.kids
-        .filter((kid) => !(meeting.presentKidIds || []).includes(kid.id))
+        .filter((kid) => attendanceStatusForKid(meeting, kid.id) === "absent")
         .map((kid) => kid.id),
     };
   });
@@ -2338,8 +2422,6 @@ function allAttendanceEvents({ includeScheduled = false, includePlanned = false 
         missingKidIds: [],
         badgeIds: plan.badgeIds || [],
         badgeCredits: badgeCreditsForIds(plan.badgeIds || [], plan.badgeCredits || {}),
-        activities: Array.isArray(plan.activities) ? plan.activities : [],
-        activityBadgeIds: Array.isArray(plan.activityBadgeIds) ? plan.activityBadgeIds : [],
         requirementIds: [],
       }))
     : [];
@@ -2351,10 +2433,26 @@ function allAttendanceEvents({ includeScheduled = false, includePlanned = false 
   });
 }
 
-function displayAttendanceEvents(options = {}, extraSourceIds = []) {
+function displayAttendanceEvents(options = {}, extraSourceIds = [], preferLogged = Boolean(options.includePlanned)) {
   const events = allAttendanceEvents(options);
+  if (preferLogged) {
+    const linked = new Map();
+    events.forEach((event) => {
+      if (event.sourceEventId && !linked.has(event.sourceEventId)) {
+        linked.set(event.sourceEventId, linkedMeetingForEventId(event.sourceEventId));
+      }
+    });
+    return events.filter((event) => {
+      if (linked.get(event.id)) return false;
+      return !event.sourceEventId || linked.get(event.sourceEventId)?.id === event.meetingId;
+    });
+  }
   const visibleSourceIds = new Set([...events.map((event) => event.id), ...extraSourceIds].filter(Boolean));
   return events.filter((event) => !event.sourceEventId || !visibleSourceIds.has(event.sourceEventId));
+}
+
+function recordedAttendanceEvents() {
+  return displayAttendanceEvents({}, [], true);
 }
 
 function renderLogBadgeTiles() {
@@ -2440,8 +2538,7 @@ function collectAttendanceDraftFromGrid() {
   return { statusByKid, badgeKidIds, presentKidIds };
 }
 
-function attendanceStatusForKid(meeting, kidId, draftStatus = {}) {
-  if (draftStatus[kidId]) return draftStatus[kidId];
+function attendanceStatusForKid(meeting, kidId) {
   const saved = meeting?.attendanceStatus?.[kidId];
   if (["present", "partial", "absent"].includes(saved)) return saved;
   if (meeting) return (meeting.presentKidIds || []).includes(kidId) ? "present" : "absent";
@@ -2458,24 +2555,31 @@ function attendanceBadgeKidIdsForMeeting(meeting, badgeIds = []) {
   return Object.fromEntries((badgeIds || []).map((badgeId) => [badgeId, Array.isArray(saved[badgeId]) ? saved[badgeId] : null]));
 }
 
-function renderAttendanceGrid() {
+function renderAttendanceGrid({ reset = false, event = null } = {}) {
+  const grid = $("#attendanceGrid");
   if (!state.kids.length) {
-    $("#attendanceGrid").innerHTML = emptyState("No Embers entered yet.");
+    grid.innerHTML = emptyState("No Embers entered yet.");
     return;
   }
-  const draft = collectAttendanceDraftFromGrid();
-  const hasDraftControls = $$("[data-attendance-kid-id]").length > 0;
   const eventId = $("#meetingEventId")?.value || "";
+  const sameEvent = !reset && grid.dataset.eventId === eventId;
+  const draft = sameEvent ? collectAttendanceDraftFromGrid() : { statusByKid: {} };
+  const partialSelections = new Map();
+  if (sameEvent) grid.querySelectorAll(".is-partial [data-attendance-badge-kid-id]").forEach((input) => {
+    partialSelections.set(`${input.dataset.attendanceBadgeKidId}|${input.dataset.attendanceBadgeId}`, input.checked);
+  });
+  grid.dataset.eventId = eventId;
   const ref = eventRefById(eventId);
-  const meeting = linkedMeetingForEventId(eventId) || (ref?.type === "logged" ? ref.item : null);
+  const meeting = ref?.type === "logged" ? ref.item : linkedMeetingForEventId(eventId);
+  const missing = new Set(event?.missingKidIds || ref?.item?.missingKidIds || []);
   const badgeIds = [...selectedMeetingBadgeIds].filter((id) => state.badges.some((badge) => badge.id === id));
   const savedBadgeKidIds = attendanceBadgeKidIdsForMeeting(meeting, badgeIds);
   const badges = badgeIds
     .map((id) => state.badges.find((badge) => badge.id === id))
     .filter(Boolean)
     .sort(compareBadges);
-  $("#attendanceGrid").innerHTML = sortedKids().map((kid) => {
-    const status = attendanceStatusForKid(meeting, kid.id, draft.statusByKid);
+  grid.innerHTML = sortedKids().map((kid) => {
+    const status = draft.statusByKid[kid.id] || (meeting ? attendanceStatusForKid(meeting, kid.id) : missing.has(kid.id) ? "absent" : "present");
     return `
     <article class="attendance-entry-row ${status === "partial" ? "is-partial" : status === "absent" ? "is-absent" : "is-present"}">
       <div class="attendance-entry-main">
@@ -2494,10 +2598,10 @@ function renderAttendanceGrid() {
       </div>
       <div class="attendance-badge-credit-list">
         ${badges.length ? badges.map((badge) => {
-          const draftSelected = draft.badgeKidIds[badge.id]?.includes(kid.id);
+          const draftSelected = partialSelections.get(`${kid.id}|${badge.id}`);
           const savedIds = savedBadgeKidIds[badge.id];
-          const savedSelected = Array.isArray(savedIds) ? savedIds.includes(kid.id) : (!hasDraftControls && status !== "absent");
-          const checked = status === "present" ? true : status === "partial" ? (draftSelected || savedSelected) : false;
+          const savedSelected = Array.isArray(savedIds) && savedIds.includes(kid.id);
+          const checked = status === "present" || (status === "partial" && (draftSelected ?? savedSelected));
           return `
             <label class="attendance-badge-credit ${status === "partial" ? "" : "is-locked"}">
               <input
@@ -2531,8 +2635,12 @@ function attendanceWorkflowEvents() {
 }
 
 function linkedMeetingForEventId(eventId) {
-  if (!eventId) return null;
-  return state.meetings.find((meeting) => inferredSourceEventIdForMeeting(meeting) === eventId) || null;
+  if (!eventId || eventId.startsWith("logged-attendance-")) return null;
+  const stamp = (meeting) => String(meeting.attendanceUpdatedAt || meeting.attendanceSubmittedAt || meeting.completedAt || "");
+  return state.meetings.reduce((latest, meeting) => {
+    if (inferredSourceEventIdForMeeting(meeting) !== eventId) return latest;
+    return !latest || stamp(meeting) >= stamp(latest) ? meeting : latest;
+  }, null);
 }
 
 function attendanceMeetingForEvent(event) {
@@ -2545,7 +2653,7 @@ function attendanceMeetingForEvent(event) {
 function attendanceEventStatusLines(event) {
   const meeting = attendanceMeetingForEvent(event);
   return {
-    attendance: meeting?.attendanceSubmittedAt ? "Attendance submitted" : "Attendance not submitted",
+    attendance: meeting || event?.source === "excel" ? "Attendance submitted" : "Attendance not submitted",
     badges: meeting && meetingIsComplete(meeting) ? "Badges confirmed" : "Badges not confirmed",
   };
 }
@@ -2634,8 +2742,8 @@ function renderAttendanceWorkflowDetail() {
           <p class="muted">${formatDate(event.date)} - ${escapeHtml(event.source === "planned" ? "Planned meeting" : event.source === "scheduled" ? "Scheduled event" : event.source === "logged" ? "Completed meeting" : "Attendance event")}</p>
         </div>
         <div class="inline-actions">
-          <button class="text-button" data-open-attendance-itinerary="${escapeAttr(event.id)}" type="button">View itinerary</button>
-          <button class="primary-button" data-open-attendance-entry="${escapeAttr(event.id)}" type="button">${meeting?.attendanceSubmittedAt ? "Update attendance" : "Submit attendance"}</button>
+          <button class="text-button" data-open-attendance-itinerary="${escapeAttr(event.id)}" type="button">View meeting notes</button>
+          <button class="primary-button" data-open-attendance-entry="${escapeAttr(event.id)}" type="button">${status.attendance === "Attendance submitted" ? "Update attendance" : "Submit attendance"}</button>
           <button class="quiet-button" data-open-attendance-badges="${escapeAttr(event.id)}" type="button">Submit for badges</button>
           ${event.source === "logged" && meeting ? `<button class="text-button" data-remove-meeting="${escapeAttr(meeting.id)}" type="button">Delete</button>` : ""}
         </div>
@@ -2649,21 +2757,6 @@ function renderAttendanceWorkflowDetail() {
   `;
 }
 
-function setPresentKidsFromIds(presentKidIds = []) {
-  const present = new Set(presentKidIds);
-  const statusControls = $$("[data-attendance-kid-id]");
-  if (statusControls.length) {
-    statusControls.forEach((input) => {
-      input.value = present.has(input.dataset.attendanceKidId) ? "present" : "absent";
-    });
-    renderAttendanceGrid();
-    return;
-  }
-  $$('input[name="presentKid"]').forEach((input) => {
-    input.checked = present.has(input.value);
-  });
-}
-
 function setPatrolPointInputsFromMeeting(meeting = {}) {
   const points = meeting.emberPoints || {};
   $$("#patrolPointInputs input[data-patrol-kid-id]").forEach((input) => {
@@ -2675,7 +2768,7 @@ function setPatrolPointInputsFromMeeting(meeting = {}) {
 function applyAttendanceEventToForm(eventId) {
   const event = eventSnapshot(eventId);
   const ref = eventRefById(eventId);
-  const linkedMeeting = linkedMeetingForEventId(eventId);
+  const meeting = ref?.type === "logged" ? ref.item : linkedMeetingForEventId(eventId);
   $("#meetingEventId").value = eventId || "";
   if (!event) {
     $("#meetingDate").value = today();
@@ -2684,38 +2777,35 @@ function applyAttendanceEventToForm(eventId) {
     selectedMeetingBadgeIds = new Set();
     selectedMeetingBadgeCredits = new Map();
     renderLogBadgeTiles();
-    renderAttendanceGrid();
+    renderAttendanceGrid({ reset: true });
     renderPatrolPoints();
     $("#meetingSubmitButton").textContent = "Submit attendance";
     return;
   }
-  $("#meetingDate").value = event.date || today();
-  $("#meetingTitle").value = event.title || "";
-  setRichNoteValue("meetingNotes", event.summary || "");
-  if (linkedMeeting || ref?.type === "logged") {
-    const meeting = linkedMeeting || ref.item;
+  $("#meetingDate").value = (meeting?.date ?? event.date) || today();
+  $("#meetingTitle").value = (meeting?.title ?? event.title) || "";
+  setRichNoteValue("meetingNotes", (meeting?.notes ?? event.summary) || "");
+  if (meeting) {
     const badgeIds = meetingCandidateBadgeIds(meeting);
     selectedMeetingBadgeIds = new Set(badgeIds);
     selectedMeetingBadgeCredits = new Map(Object.entries(meetingCandidateBadgeCredits(meeting)));
-    renderAttendanceGrid();
-    renderPatrolPoints();
-    setPatrolPointInputsFromMeeting(meeting);
-    $("#meetingSubmitButton").textContent = meetingIsComplete(meeting) ? "Update attendance" : "Update attendance";
   } else {
     selectedMeetingBadgeIds = new Set((event.badgeIds || []).filter((id) => state.badges.some((badge) => badge.id === id)));
     selectedMeetingBadgeCredits = new Map(Object.entries(badgeCreditsForIds(event.badgeIds || [], event.badgeCredits || {})));
-    renderAttendanceGrid();
-    const missing = new Set(event.missingKidIds || []);
-    setPresentKidsFromIds(state.kids.filter((kid) => !missing.has(kid.id)).map((kid) => kid.id));
-    renderPatrolPoints();
-    $("#meetingSubmitButton").textContent = "Submit attendance";
   }
+  renderAttendanceGrid({ reset: true, event });
+  renderPatrolPoints();
+  if (meeting) setPatrolPointInputsFromMeeting(meeting);
+  $("#meetingSubmitButton").textContent = meeting || ref?.type === "excel" ? "Update attendance" : "Submit attendance";
   renderLogBadgeTiles();
 }
 
 function selectAttendanceEvent(eventId) {
   selectedAttendanceEventId = eventId;
-  renderAttendanceWorkflowCalendar();
+  $$("[data-attendance-event]").forEach((button) => {
+    button.classList.toggle("is-selected", button.dataset.attendanceEvent === eventId);
+  });
+  renderAttendanceWorkflowDetail();
 }
 
 function openAttendanceEntry(eventId) {
@@ -2799,7 +2889,7 @@ function renderKids() {
 }
 
 function renderAttendanceCalendar() {
-  const records = allAttendanceEvents();
+  const records = recordedAttendanceEvents();
   const calendarRecords = displayAttendanceEvents({ includeScheduled: true, includePlanned: true });
   const search = $("#attendanceSearch").value.trim().toLowerCase();
   const kidById = new Map(state.kids.map((kid) => [kid.id, kid]));
@@ -2900,7 +2990,6 @@ function renderCalendarEventDetail(records, kidById) {
   }
   selectedCalendarEventId = selected.id;
   const missingNames = (selected.missingKidIds || []).map((kidId) => kidById.get(kidId)?.name).filter(Boolean);
-  const activities = itineraryActivitiesForRecord(selected).filter((activity) => String(activity || "").trim());
   const overview = selected.summary || selected.notes || "";
   detail.innerHTML = `
     <article class="calendar-detail-card">
@@ -2921,17 +3010,8 @@ function renderCalendarEventDetail(records, kidById) {
         </div>
       </section>
       <section class="calendar-detail-section">
-        <h4>Itinerary</h4>
-        ${overview ? `<p class="linked-text formatted-note">${formatNoteText(overview)}</p>` : ""}
-        ${activities.length ? `
-          <div class="itinerary-activity-list">
-            ${activities.map((activity) => `
-              <article class="itinerary-activity">
-                <div class="linked-text">${linkifyText(activity)}</div>
-              </article>
-            `).join("")}
-          </div>
-        ` : overview ? "" : `<p class="muted">No itinerary notes recorded yet.</p>`}
+        <h4>Meeting notes</h4>
+        ${overview ? `<p class="linked-text formatted-note">${formatNoteText(overview)}</p>` : `<p class="muted">No notes recorded yet.</p>`}
       </section>
       <div class="tag-row">
         ${selected.source === "planned" ? `<span class="tag">Planned only - no badge credit yet</span>` : selected.source === "scheduled" ? `<span class="tag">Attendance not recorded yet</span>` : selected.source === "attendance" ? `<span class="tag warning">Attendance saved - badge completion pending</span>` : ""}
@@ -3036,10 +3116,18 @@ function saveEventModal() {
   if (ref.type === "logged") {
     const meeting = state.meetings[ref.index];
     const presentKidIds = state.kids.filter((kid) => !missingKidIds.includes(kid.id)).map((kid) => kid.id);
+    const present = new Set(presentKidIds);
     meeting.date = date;
     meeting.title = title;
     meeting.notes = summary;
     meeting.presentKidIds = presentKidIds;
+    meeting.attendanceStatus = {
+      ...meeting.attendanceStatus,
+      ...Object.fromEntries(state.kids.map((kid) => [kid.id, present.has(kid.id)
+        ? meeting.attendanceStatus?.[kid.id] === "partial" ? "partial" : "present"
+        : "absent"])),
+    };
+    meeting.attendanceUpdatedAt = new Date().toISOString();
     if (meetingIsComplete(meeting)) {
       meeting.badgeIds = badgeIds;
       meeting.badgeCredits = badgeCredits;
@@ -3222,7 +3310,7 @@ function completeMeetingFromModal() {
   meeting.badgeIds = badgeIds;
   meeting.badgeCredits = badgeCredits;
   meeting.requirementIds = requirementIdsForBadgeCredits(badgeCredits);
-  meeting.badgeKidIds = defaultBadgeKidIdsForMeeting({ ...meeting, badgeKidIds: completionBadgeKidIds }, badgeIds);
+  meeting.badgeKidIds = defaultBadgeKidIdsForMeeting({ ...meeting, pendingBadgeKidIds: {}, badgeKidIds: completionBadgeKidIds }, badgeIds);
   meeting.pendingBadgeIds = [];
   meeting.pendingBadgeCredits = {};
   meeting.pendingBadgeKidIds = {};
@@ -3292,7 +3380,6 @@ function renderPlanningBadges() {
       </label>
     `;
   }).join("") || emptyState("No badges match that search.");
-  renderPlanningActivityPlanner();
 }
 
 function selectedPlanningBadgeIds() {
@@ -3304,200 +3391,6 @@ function planningBadgeCreditObject() {
   return badgeCreditsFromSelection(planningBadgeSelection, planningBadgeCredits);
 }
 
-function orderedPlanningBadgeIds() {
-  const selected = selectedPlanningBadgeIds();
-  const selectedSet = new Set(selected);
-  const ordered = [];
-  planningActivityBadgeOrder.forEach((id) => {
-    if (selectedSet.has(id) && !ordered.includes(id)) ordered.push(id);
-  });
-  selected.forEach((id) => {
-    if (!ordered.includes(id)) ordered.push(id);
-  });
-  return ordered;
-}
-
-function sameIdOrder(left = [], right = []) {
-  return left.length === right.length && left.every((id, index) => id === right[index]);
-}
-
-function expandedBadgeActivityIds(badgeIds = [], badgeCredits = {}) {
-  const badgeById = new Map(state.badges.map((badge) => [badge.id, badge]));
-  return (badgeIds || []).flatMap((id) => {
-    const badge = badgeById.get(id);
-    if (!badge || isProgramAreaBadge(badge)) return [];
-    const count = badgeCreditValue(badge, badgeCredits[badge.id] || 1);
-    return Array.from({ length: count }, () => badge.id);
-  });
-}
-
-function orderedActivityBadgeIdsForRecord(record = {}) {
-  const desired = expandedBadgeActivityIds(record.badgeIds || [], record.badgeCredits || {});
-  const desiredCounts = new Map();
-  desired.forEach((id) => desiredCounts.set(id, (desiredCounts.get(id) || 0) + 1));
-  const source = Array.isArray(record.activityBadgeIds) && record.activityBadgeIds.length ? record.activityBadgeIds : desired;
-  const used = new Map();
-  const ordered = [];
-  source.forEach((id) => {
-    const allowed = desiredCounts.get(id) || 0;
-    const current = used.get(id) || 0;
-    if (!allowed || current >= allowed) return;
-    ordered.push(id);
-    used.set(id, current + 1);
-  });
-  desired.forEach((id) => {
-    const allowed = desiredCounts.get(id) || 0;
-    const current = used.get(id) || 0;
-    if (current >= allowed) return;
-    ordered.push(id);
-    used.set(id, current + 1);
-  });
-  return ordered;
-}
-
-function planningActivityCount() {
-  return expandedBadgeActivityIds(selectedPlanningBadgeIds(), planningBadgeCreditObject()).length;
-}
-
-function readPlanningActivityInputs() {
-  $$('[data-planning-activity-index]').forEach((input) => {
-    planningActivities[Number(input.dataset.planningActivityIndex)] = input.value;
-  });
-}
-
-function normalizePlanningActivities(count = planningActivityCount()) {
-  planningActivities = Array.from({ length: count }, (_, index) => planningActivities[index] || "");
-}
-
-function syncPlanningActivitySlots() {
-  const desired = expandedBadgeActivityIds(selectedPlanningBadgeIds(), planningBadgeCreditObject());
-  const desiredCounts = new Map();
-  desired.forEach((id) => desiredCounts.set(id, (desiredCounts.get(id) || 0) + 1));
-  if (!planningActivityOrderWasMoved) {
-    const activityQueues = new Map();
-    planningActivityBadgeOrder.forEach((id, index) => {
-      if (!activityQueues.has(id)) activityQueues.set(id, []);
-      activityQueues.get(id).push(planningActivities[index] || "");
-    });
-    planningActivityBadgeOrder = desired;
-    planningActivities = desired.map((id) => {
-      const queue = activityQueues.get(id) || [];
-      return queue.length ? queue.shift() : "";
-    });
-    return;
-  }
-  const source = planningActivityBadgeOrder.length ? planningActivityBadgeOrder : desired;
-  const used = new Map();
-  const nextOrder = [];
-  const nextActivities = [];
-  source.forEach((id, index) => {
-    const allowed = desiredCounts.get(id) || 0;
-    const current = used.get(id) || 0;
-    if (!allowed || current >= allowed) return;
-    nextOrder.push(id);
-    nextActivities.push(planningActivities[index] || "");
-    used.set(id, current + 1);
-  });
-  desired.forEach((id) => {
-    const allowed = desiredCounts.get(id) || 0;
-    const current = used.get(id) || 0;
-    if (current >= allowed) return;
-    nextOrder.push(id);
-    nextActivities.push("");
-    used.set(id, current + 1);
-  });
-  planningActivityBadgeOrder = nextOrder;
-  planningActivities = nextActivities;
-}
-
-function removePlanningBadgeSlots(badgeIds) {
-  const removeIds = new Set(badgeIds || []);
-  readPlanningActivityInputs();
-  syncPlanningActivitySlots();
-  planningActivityBadgeOrder = planningActivityBadgeOrder.filter((id, index) => {
-    if (!removeIds.has(id)) return true;
-    planningActivities[index] = null;
-    return false;
-  });
-  planningActivities = planningActivities.filter((activity) => activity !== null);
-}
-
-function movePlanningActivity(index, direction) {
-  readPlanningActivityInputs();
-  syncPlanningActivitySlots();
-  const target = index + direction;
-  if (target < 0 || target >= planningActivityBadgeOrder.length) return;
-  [planningActivityBadgeOrder[index], planningActivityBadgeOrder[target]] = [planningActivityBadgeOrder[target], planningActivityBadgeOrder[index]];
-  [planningActivities[index], planningActivities[target]] = [planningActivities[target], planningActivities[index]];
-  planningActivityOrderWasMoved = true;
-  planningBadgeSelection = new Set(orderedPlanningBadgeIds());
-  renderPlanningActivityPlanner();
-}
-
-function activityGoalsForOrder(activityBadgeIds = []) {
-  const badgeById = new Map(state.badges.map((badge) => [badge.id, badge]));
-  const totals = new Map();
-  activityBadgeIds.forEach((id) => totals.set(id, (totals.get(id) || 0) + 1));
-  const seen = new Map();
-  return activityBadgeIds.map((id) => {
-    const badge = badgeById.get(id);
-    if (!badge) return null;
-    const index = seen.get(id) || 0;
-    seen.set(id, index + 1);
-    return { badge, index, count: totals.get(id) || 1 };
-  });
-}
-
-function renderPlanningActivityPlanner() {
-  const wrap = $("#planningActivityPlanner");
-  if (!wrap) return;
-  readPlanningActivityInputs();
-  syncPlanningActivitySlots();
-  const count = planningActivityBadgeOrder.length;
-  if (!count) {
-    wrap.innerHTML = `
-      <header>
-        <div>
-          <h3>Activity itinerary</h3>
-          <p class="muted">Add badges when you want badge-linked activity slots, or leave this plan as notes only.</p>
-        </div>
-      </header>
-    `;
-    return;
-  }
-  const goals = activityGoalsForOrder(planningActivityBadgeOrder);
-  wrap.innerHTML = `
-    <header>
-      <div>
-        <h3>Activity itinerary</h3>
-        <p class="muted">${count} ${count === 1 ? "activity" : "activities"} planned from the selected badge credits.</p>
-      </div>
-      <span class="tag">${count} total</span>
-    </header>
-    <div class="planning-activity-list">
-      ${planningActivities.map((activity, index) => {
-        const goal = goals[index] || null;
-        const theme = goal ? categoryTheme(goal.badge.area) : categoryTheme("");
-        const goalLabel = goal ? `${goal.badge.name}${goal.count > 1 ? ` ${goal.index + 1}/${goal.count}` : ""}` : `Activity ${index + 1}`;
-        return `
-          <div class="planning-activity-row" style="--category-fill: ${theme.fill}; --category-accent: ${theme.accent};">
-            <strong>${index + 1}</strong>
-            <div class="planning-activity-goal">
-              ${goal ? `<img src="${badgeImageSrc(goal.badge)}" alt="" />` : ""}
-              <span>${escapeHtml(goalLabel)}<small>${goal ? escapeHtml(goal.badge.area || "No area") : "Open activity"}</small></span>
-            </div>
-            <textarea data-planning-activity-index="${index}" rows="2" placeholder="${escapeAttr(goalLabel)}: supplies, timing, instructions, or a link">${escapeHtml(activity)}</textarea>
-            <div class="planning-activity-actions" aria-label="Move activity">
-              <button class="quiet-button" data-planning-activity-move="up" data-planning-activity-index="${index}" type="button" ${index === 0 ? "disabled" : ""} title="Move up">Up</button>
-              <button class="quiet-button" data-planning-activity-move="down" data-planning-activity-index="${index}" type="button" ${index === count - 1 ? "disabled" : ""} title="Move down">Down</button>
-            </div>
-          </div>
-        `;
-      }).join("")}
-    </div>
-  `;
-}
-
 function resetPlanningForm() {
   $("#planningEditId").value = "";
   $("#planningDate").value = today();
@@ -3506,14 +3399,31 @@ function resetPlanningForm() {
   $("#planningBadgeSearch").value = "";
   planningBadgeSelection = new Set();
   planningBadgeCredits = new Map();
-  planningActivities = [];
-  planningActivityBadgeOrder = [];
-  planningActivityOrderWasMoved = false;
   selectedPlanningPlanId = "";
   selectedPlanningEventId = "";
   selectedPlanningDate = "";
   renderPlanningBadges();
-  renderPlanningActivityPlanner();
+}
+
+function saveActivePlanningFormDraft(planId = $("#planningEditId")?.value || "") {
+  const activePlanId = $("#planningEditId")?.value || "";
+  if (!planId || activePlanId !== planId) return null;
+  const existingIndex = (state.weeklyPlans || []).findIndex((item) => item.id === planId);
+  if (existingIndex < 0) return null;
+  const existing = state.weeklyPlans[existingIndex];
+  syncRichNoteSource("planningNotes");
+  const plan = {
+    ...existing,
+    id: planId,
+    date: $("#planningDate").value || existing.date || today(),
+    title: $("#planningTitle").value.trim() || existing.title || "Planned meeting",
+    notes: $("#planningNotes").value.trim(),
+    badgeIds: selectedPlanningBadgeIds(),
+    badgeCredits: planningBadgeCreditObject(),
+  };
+  state.weeklyPlans[existingIndex] = plan;
+  saveState();
+  return plan;
 }
 
 function renderPlanningCalendar() {
@@ -3625,7 +3535,7 @@ function renderPlanningCalendarDetail() {
             <p class="muted">${formatDate(selectedEvent.date)} - ${selectedEvent.source === "scheduled" ? "Scheduled event" : selectedEvent.source === "logged" ? "Completed meeting" : selectedEvent.source === "attendance" ? "Attendance submitted" : "Attendance event"}</p>
           </div>
           <div class="inline-actions">
-            <button class="text-button" data-open-itinerary-event="${escapeAttr(selectedEvent.id)}" type="button">Itinerary</button>
+            <button class="text-button" data-open-itinerary-event="${escapeAttr(selectedEvent.id)}" type="button">View notes</button>
             <button class="text-button" data-calendar-event="${escapeAttr(selectedEvent.id)}" type="button">Open event</button>
             ${selectedEvent.source === "attendance" ? `<button class="primary-button" data-complete-meeting="${escapeAttr(selectedEvent.meetingId)}" type="button">Complete meeting</button>` : ""}
             ${selectedEvent.source === "logged" ? `<button class="text-button" data-remove-meeting="${escapeAttr(selectedEvent.meetingId)}" type="button">Delete</button>` : ""}
@@ -3661,7 +3571,7 @@ function renderPlanningCalendarDetail() {
           <p class="muted">${formatDate(selected.date)} - planned only, no badge credit yet</p>
         </div>
         <div class="inline-actions">
-          <button class="text-button" data-open-itinerary-plan="${escapeAttr(selected.id)}" type="button">Itinerary</button>
+          <button class="text-button" data-open-itinerary-plan="${escapeAttr(selected.id)}" type="button">View notes</button>
           <button class="text-button" data-edit-plan="${escapeAttr(selected.id)}" type="button">Edit</button>
           <button class="text-button" data-remove-plan="${escapeAttr(selected.id)}" type="button">Delete</button>
         </div>
@@ -3791,23 +3701,11 @@ function itineraryBadgeRows(badgeIds = [], badgeCredits = {}) {
     .join("");
 }
 
-function expandedItineraryBadgeGoals(record = {}) {
-  return activityGoalsForOrder(orderedActivityBadgeIdsForRecord(record)).filter(Boolean);
-}
-
-function itineraryActivitiesForRecord(record) {
-  const count = orderedActivityBadgeIdsForRecord(record).length;
-  const saved = Array.isArray(record.activities) ? record.activities : [];
-  return Array.from({ length: Math.max(count, saved.length) }, (_, index) => saved[index] || "");
-}
-
 function renderItinerary(record, options = {}) {
-  const title = record?.title || "Meeting itinerary";
+  const title = record?.title || "Meeting overview";
   const dateLabel = formatDate(record?.date) || "Date not listed";
   const badgeCount = (record?.badgeIds || []).length;
   const activityCount = totalBadgeCredits(record?.badgeIds || [], record?.badgeCredits || {});
-  const activities = itineraryActivitiesForRecord(record || {});
-  const badgeGoals = expandedItineraryBadgeGoals(record || {});
   $("#itineraryTitle").textContent = title;
   $("#itineraryContent").innerHTML = `
     <div class="itinerary-hero">
@@ -3832,32 +3730,12 @@ function renderItinerary(record, options = {}) {
       <h3>Badge goals</h3>
       <div class="tag-row">${itineraryBadgeRows(record?.badgeIds || [], record?.badgeCredits || {}) || `<span class="tag warning">No badge focus listed</span>`}</div>
     </article>
-    <article class="itinerary-block">
-      <h3>Activity itinerary</h3>
-      <div class="itinerary-activity-list">
-        ${activities.length ? activities.map((activity, index) => {
-          const goal = badgeGoals[index] || null;
-          const theme = goal ? categoryTheme(goal.badge.area) : categoryTheme("");
-          return `
-          <article class="itinerary-activity ${goal ? "has-badge-goal" : ""}" style="--category-fill: ${theme.fill}; --category-accent: ${theme.accent};">
-            <div class="itinerary-activity-goal">
-              ${goal ? `<img src="${badgeImageSrc(goal.badge)}" alt="" />` : `<span class="itinerary-goal-number">${index + 1}</span>`}
-            </div>
-            <div>
-              <span class="itinerary-goal-label">${goal ? `${escapeHtml(goal.badge.name)}${goal.count > 1 ? ` ${goal.index + 1}/${goal.count}` : ""}` : "Open activity"}</span>
-              <div class="linked-text">${activity.trim() ? linkifyText(activity) : `<span class="muted">Activity details not filled in yet.</span>`}</div>
-            </div>
-          </article>
-        `;
-        }).join("") : `<p class="muted">No activities planned yet.</p>`}
-      </div>
-    </article>
     ${options.sourceLabel ? `<p class="small-note">${escapeHtml(options.sourceLabel)}</p>` : ""}
   `;
 }
 
 function openPlanItinerary(planId) {
-  const plan = (state.weeklyPlans || []).find((item) => item.id === planId);
+  const plan = saveActivePlanningFormDraft(planId) || (state.weeklyPlans || []).find((item) => item.id === planId);
   if (!plan) return;
   itineraryReturnTab = "planning";
   renderItinerary(plan, { sourceLabel: "Planned only - badge credit is awarded after attendance is completed." });
@@ -4620,17 +4498,11 @@ function loadPlanIntoForm(plan) {
   $("#planningBadgeSearch").value = "";
   planningBadgeSelection = new Set(plan.badgeIds || []);
   planningBadgeCredits = new Map(Object.entries(badgeCreditsForIds(plan.badgeIds || [], plan.badgeCredits || {})));
-  planningActivities = Array.isArray(plan.activities) ? [...plan.activities] : [];
-  const savedActivityBadgeOrder = Array.isArray(plan.activityBadgeIds) && plan.activityBadgeIds.length ? [...plan.activityBadgeIds] : [];
-  const defaultActivityBadgeOrder = expandedBadgeActivityIds(plan.badgeIds || [], badgeCreditsForIds(plan.badgeIds || [], plan.badgeCredits || {}));
-  planningActivityBadgeOrder = savedActivityBadgeOrder.length ? savedActivityBadgeOrder : defaultActivityBadgeOrder;
-  planningActivityOrderWasMoved = savedActivityBadgeOrder.length && !sameIdOrder(savedActivityBadgeOrder, defaultActivityBadgeOrder);
   selectedPlanningPlanId = plan.id;
   selectedPlanningEventId = "";
   selectedPlanningDate = "";
   planningCalendarCursor = startOfMonth(new Date(`${plan.date || today()}T12:00:00`));
   renderPlanningBadges();
-  renderPlanningActivityPlanner();
   renderPlanningCalendar();
   switchTab("planning");
 }
@@ -4796,6 +4668,12 @@ function renderPatrolPointsSheetKeepingPosition() {
 }
 
 function badgeMatrixCell(kid, badge, progress) {
+  if (badge.themeBadgeRollup) {
+    return `
+      <span title="${escapeAttr(`${progress.needed} theme badges needed to earn`)}">${progress.completedCount}/${progress.displayMax}</span>
+      ${progress.earned ? `<small class="matrix-earned-label">Earned</small>` : ""}
+    `;
+  }
   if (isCriteriaBadge(badge)) return badgeCriteriaCell(kid, badge, progress);
   const max = progress.displayMax || progress.needed;
   return `
@@ -5629,16 +5507,38 @@ function handleRichNoteKeydown(event) {
   }
 }
 
-function resetBadgeForm() {
+function resetBadgeForm(options = {}) {
+  const preserveRequirements = Boolean(options.preserveRequirements);
+  const previousProgressMode = $("#badgeProgressMode")?.value || "events";
+  const previousRequired = $("#badgeRequired").value || "1";
+  const previousMax = $("#badgeMaxCredits").value || previousRequired;
+  const previousRequirements = $("#badgeRequirements").value;
+  const defaults = BRANCH_CREDIT_LIMITS[currentBranchKey()] || { requiredCount: 1, maxCredits: 1 };
   $("#badgeEditId").value = "";
   $("#badgeName").value = "";
   $("#badgeName").readOnly = false;
   $("#badgeArea").value = "";
   $("#badgeArea").readOnly = false;
-  if ($("#badgeProgressMode")) $("#badgeProgressMode").value = "events";
-  $("#badgeRequired").value = "1";
-  $("#badgeRequirements").value = "";
+  if ($("#badgeProgressMode")) $("#badgeProgressMode").value = preserveRequirements ? previousProgressMode : "events";
+  $("#badgeRequired").value = preserveRequirements ? previousRequired : defaults.requiredCount;
+  $("#badgeMaxCredits").value = preserveRequirements ? previousMax : defaults.maxCredits;
+  $("#badgeRequirements").value = preserveRequirements ? previousRequirements : "";
   $("#badgeFormTitle").textContent = "Customize Badge/Award criteria";
+  configureBadgeFormFields();
+}
+
+function configureBadgeFormFields(badge) {
+  const areaBadge = badge && isProgramAreaBadge(badge);
+  const fixed = badge && hasFixedBadgeCreditLimit(badge);
+  $("#badgeProgressMode").disabled = Boolean(areaBadge || fixed);
+  $("#badgeRequired").readOnly = Boolean(fixed || badge?.themeBadgeRollup);
+  $("#badgeMaxCredits").readOnly = Boolean(fixed);
+  $("#badgeMaxCredits").disabled = Boolean(areaBadge);
+  $("#badgeMaxCreditsField").classList.toggle("hidden", Boolean(areaBadge));
+  $("#badgeRequiredLabel").textContent = areaBadge ? "Theme badges needed to earn"
+    : $("#badgeProgressMode").value === "criteria" ? "Criteria needed to earn" : "Credits needed to earn";
+  $("#badgeRequirements").readOnly = Boolean(fixed || areaBadge);
+  $("#badgeRequirements").required = $("#badgeProgressMode").value === "criteria";
 }
 
 function downloadFile(filename, content, type) {
@@ -5846,8 +5746,10 @@ document.addEventListener("click", (event) => {
     $("#badgeArea").readOnly = !isCustomBadge(badge);
     if ($("#badgeProgressMode")) $("#badgeProgressMode").value = isCriteriaBadge(badge) ? "criteria" : "events";
     $("#badgeRequired").value = Number(badge.requiredCount) || badge.requirements.length;
+    $("#badgeMaxCredits").value = badge.maxCredits || (isCriteriaBadge(badge) ? badge.requirements.length : badgeCreditMax(badge));
     $("#badgeRequirements").value = badge.requirements.map((requirement) => requirement.title).join("\n");
     $("#badgeFormTitle").textContent = "Edit badge criteria";
+    configureBadgeFormFields(badge);
     switchTab("badges");
   }
 
@@ -6081,29 +5983,34 @@ $("#meetingForm").addEventListener("submit", (event) => {
   const sourceEvent = eventSnapshot(sourceEventId);
   const sourceRef = eventRefById(sourceEventId);
   const linkedMeeting = linkedMeetingForEventId(sourceEventId);
-  const sourceActivities = Array.isArray(sourceEvent?.activities) ? [...sourceEvent.activities] : [];
-  const sourceActivityBadgeIds = Array.isArray(sourceEvent?.activityBadgeIds) ? [...sourceEvent.activityBadgeIds] : [];
   if (!state.kids.length) return showToast("Add Embers before submitting attendance.");
   if (!sourceEvent) return showToast("Choose a calendar event first.");
-  if (!presentKidIds.length) return showToast("Mark at least one Ember present.");
+  const savedAt = new Date().toISOString();
 
   let meeting = null;
   if (linkedMeeting || sourceRef?.type === "logged") {
     meeting = linkedMeeting || sourceRef.item;
+    const wasComplete = meetingIsComplete(meeting);
+    if (wasComplete) {
+      // Attendance edits do not replace already-confirmed badge recipients.
+      const confirmed = badgeIdsForMeeting(meeting);
+      meeting.badgeKidIds = defaultBadgeKidIdsForMeeting({ ...meeting, pendingBadgeKidIds: {} }, confirmed);
+      if (!meeting.completedAt) meeting.completedAt = savedAt;
+    }
     meeting.date = $("#meetingDate").value;
     meeting.title = $("#meetingTitle").value.trim();
     meeting.notes = $("#meetingNotes").value.trim();
-    meeting.presentKidIds = presentKidIds;
-    meeting.attendanceStatus = attendanceDraft.statusByKid;
+    meeting.presentKidIds = [...new Set([...(meeting.presentKidIds || []).filter((id) => !Object.hasOwn(attendanceDraft.statusByKid, id)), ...presentKidIds])];
+    meeting.attendanceStatus = { ...meeting.attendanceStatus, ...attendanceDraft.statusByKid };
     meeting.patrolPoints = collectPatrolPoints();
     meeting.emberPoints = collectEmberPoints();
-    meeting.attendanceSubmittedAt = meeting.attendanceSubmittedAt || new Date().toISOString();
+    meeting.attendanceSubmittedAt = meeting.attendanceSubmittedAt || savedAt;
+    meeting.attendanceUpdatedAt = savedAt;
+    if (!meeting.sourceEventId && sourceRef?.type !== "logged") meeting.sourceEventId = sourceEventId;
     meeting.pendingBadgeIds = pendingBadgeIds;
     meeting.pendingBadgeCredits = pendingBadgeCredits;
     meeting.pendingBadgeKidIds = attendanceDraft.badgeKidIds;
-    meeting.activities = sourceActivities.length ? sourceActivities : (Array.isArray(meeting.activities) ? meeting.activities : []);
-    meeting.activityBadgeIds = sourceActivityBadgeIds.length ? sourceActivityBadgeIds : (Array.isArray(meeting.activityBadgeIds) ? meeting.activityBadgeIds : []);
-    if (!meetingIsComplete(meeting)) {
+    if (!wasComplete) {
       meeting.badgeIds = [];
       meeting.badgeCredits = {};
       meeting.requirementIds = [];
@@ -6122,12 +6029,11 @@ $("#meetingForm").addEventListener("submit", (event) => {
       presentKidIds,
       attendanceStatus: attendanceDraft.statusByKid,
       pendingBadgeKidIds: attendanceDraft.badgeKidIds,
-      activities: sourceActivities,
-      activityBadgeIds: sourceActivityBadgeIds,
       patrolPoints: collectPatrolPoints(),
       emberPoints: collectEmberPoints(),
       sourceEventId,
-      attendanceSubmittedAt: new Date().toISOString(),
+      attendanceSubmittedAt: savedAt,
+      attendanceUpdatedAt: savedAt,
       completedAt: "",
     };
     state.meetings.push(meeting);
@@ -6137,10 +6043,10 @@ $("#meetingForm").addEventListener("submit", (event) => {
   selectedMeetingBadgeIds = new Set();
   selectedMeetingBadgeCredits = new Map();
   selectedCalendarEventId = `logged-attendance-${meeting.id}`;
-  selectedAttendanceEventId = meeting.sourceEventId || `logged-attendance-${meeting.id}`;
+  selectedAttendanceEventId = `logged-attendance-${meeting.id}`;
   renderAll();
   applyAttendanceEventToForm(selectedAttendanceEventId);
-  showToast(linkedMeeting || sourceRef?.type === "logged" ? "Attendance updated. Badge progress was not changed." : "Attendance submitted. Badge progress was not changed.");
+  showToast(linkedMeeting || sourceRef?.type === "logged" || sourceRef?.type === "excel" ? "Attendance updated. Badge progress was not changed." : "Attendance submitted. Badge progress was not changed.");
 });
 
 $("#submitBadgesButton").addEventListener("click", () => {
@@ -6221,30 +6127,43 @@ $("#badgeForm").addEventListener("submit", (event) => {
   const editId = $("#badgeEditId").value;
   const existingIndex = state.badges.findIndex((item) => item.id === editId);
   const existing = existingIndex >= 0 ? state.badges[existingIndex] : null;
+  if (existing && hasFixedBadgeCreditLimit(existing)) {
+    const credits = existing.requiredCount;
+    if (credits !== existing.maxCredits) return showToast(`${existing.name} needs ${credits} credits to earn and tracks up to ${existing.maxCredits}.`);
+    return showToast(`${existing.name} is fixed at ${credits} ${credits === 1 ? "credit" : "credits"}.`);
+  }
+  if (existing?.themeBadgeRollup) return showToast("Earn 2 of the 3 theme badges to complete this program area.");
+  const areaBadge = existing && isProgramAreaBadge(existing);
+  const progressMode = !areaBadge && $("#badgeProgressMode").value === "criteria" ? "criteria" : "events";
   const requirementTitles = $("#badgeRequirements").value
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter(Boolean);
-  if (!requirementTitles.length) return showToast("Add at least one criterion.");
+  const requiredCount = positiveCreditCount($("#badgeRequired").value, 1);
+  const maxCredits = areaBadge ? undefined : positiveCreditCount($("#badgeMaxCredits").value, requiredCount);
+  if (requiredCount > (areaBadge ? existing.requirements.length : maxCredits)) return showToast("Credits needed to earn cannot exceed the maximum.");
+  if (progressMode === "criteria" && requiredCount > requirementTitles.length) return showToast("Add at least as many criteria as are needed to earn the badge.");
   const name = existing?.name || $("#badgeName").value.trim();
   if (!name) return showToast("Add a badge name.");
   const area = existing?.area || $("#badgeArea").value.trim() || "Custom Badges";
   const id = existing?.id || `custom-${slug(name) || uid("badge")}`;
-  const badge = makeBadge(
+  const badge = { ...existing, ...makeBadge(
     id,
     area,
     name,
-    Math.max(1, Number($("#badgeRequired").value) || requirementTitles.length),
-    requirementTitles,
+    requiredCount,
+    areaBadge ? existing.requirements.map((item) => item.title) : requirementTitles,
     {
       imageUrl: existing?.imageUrl || "",
-      progressMode: $("#badgeProgressMode")?.value === "criteria" ? "criteria" : "events",
+      progressMode,
+      maxCredits,
+      criteriaCustomized: true,
     }
-  );
+  ) };
   if (existingIndex >= 0) state.badges[existingIndex] = badge;
   else state.badges.push(badge);
   saveState();
-  resetBadgeForm();
+  resetBadgeForm({ preserveRequirements: existingIndex < 0 });
   renderAll();
   showToast(existingIndex >= 0 ? "Badge saved." : "Badge created and added to the end.");
 });
@@ -6252,21 +6171,18 @@ $("#badgeForm").addEventListener("submit", (event) => {
 $("#planningForm").addEventListener("submit", (event) => {
   event.preventDefault();
   syncAllRichNoteSources();
-  readPlanningActivityInputs();
-  syncPlanningActivitySlots();
   const id = $("#planningEditId").value || uid("plan");
+  const existingIndex = (state.weeklyPlans || []).findIndex((item) => item.id === id);
   const plan = {
+    ...state.weeklyPlans?.[existingIndex],
     id,
     date: $("#planningDate").value,
     title: $("#planningTitle").value.trim(),
     notes: $("#planningNotes").value.trim(),
-    badgeIds: orderedPlanningBadgeIds(),
+    badgeIds: selectedPlanningBadgeIds(),
     badgeCredits: planningBadgeCreditObject(),
-    activities: [...planningActivities],
-    activityBadgeIds: [...planningActivityBadgeOrder],
   };
   if (!plan.title) return showToast("Add a meeting title.");
-  const existingIndex = (state.weeklyPlans || []).findIndex((item) => item.id === id);
   if (existingIndex >= 0) state.weeklyPlans[existingIndex] = plan;
   else state.weeklyPlans = [...(state.weeklyPlans || []), plan];
   selectedCalendarEventId = `planned-${plan.id}`;
@@ -6333,11 +6249,9 @@ $("#planningBadgeChecklist").addEventListener("change", (event) => {
   if (creditInput) {
     const badge = state.badges.find((item) => item.id === creditInput.dataset.planningBadgeCredit);
     if (!badge) return;
-    readPlanningActivityInputs();
-    syncPlanningActivitySlots();
     creditInput.value = badgeCreditValue(badge, creditInput.value);
     planningBadgeCredits.set(badge.id, Number(creditInput.value));
-    renderPlanningActivityPlanner();
+    saveActivePlanningFormDraft();
     return;
   }
   if (!input) return;
@@ -6345,27 +6259,22 @@ $("#planningBadgeChecklist").addEventListener("change", (event) => {
     planningBadgeSelection.add(input.value);
     planningBadgeCredits.set(input.value, planningBadgeCredits.get(input.value) || 1);
   } else {
-    removePlanningBadgeSlots([input.value]);
     planningBadgeSelection.delete(input.value);
     planningBadgeCredits.delete(input.value);
   }
   renderPlanningBadges();
+  saveActivePlanningFormDraft();
 });
 $("#planningBadgeChecklist").addEventListener("input", (event) => {
   const input = event.target.closest("[data-planning-badge-credit]");
   if (!input) return;
   const badge = state.badges.find((item) => item.id === input.dataset.planningBadgeCredit);
   if (!badge) return;
-  readPlanningActivityInputs();
-  syncPlanningActivitySlots();
   planningBadgeCredits.set(badge.id, badgeCreditValue(badge, input.value));
-  renderPlanningActivityPlanner();
+  saveActivePlanningFormDraft();
 });
-$("#planningActivityPlanner").addEventListener("input", readPlanningActivityInputs);
-$("#planningActivityPlanner").addEventListener("click", (event) => {
-  const move = event.target.closest("[data-planning-activity-move]");
-  if (!move) return;
-  movePlanningActivity(Number(move.dataset.planningActivityIndex), move.dataset.planningActivityMove === "up" ? -1 : 1);
+$("#planningForm").addEventListener("input", () => {
+  saveActivePlanningFormDraft();
 });
 $("#planningSelectShown").addEventListener("click", () => {
   visiblePlanningBadges().forEach((badge) => {
@@ -6373,15 +6282,16 @@ $("#planningSelectShown").addEventListener("click", () => {
     planningBadgeCredits.set(badge.id, planningBadgeCredits.get(badge.id) || 1);
   });
   renderPlanningBadges();
+  saveActivePlanningFormDraft();
 });
 $("#planningClearShown").addEventListener("click", () => {
   const badges = visiblePlanningBadges();
-  removePlanningBadgeSlots(badges.map((badge) => badge.id));
   badges.forEach((badge) => {
     planningBadgeSelection.delete(badge.id);
     planningBadgeCredits.delete(badge.id);
   });
   renderPlanningBadges();
+  saveActivePlanningFormDraft();
 });
 
 $("#addPlannerNote")?.addEventListener("click", createPlannerNote);
@@ -6574,6 +6484,9 @@ $("#cookieSummaryMode").addEventListener("click", () => {
 });
 
 $("#resetBadgeForm").addEventListener("click", resetBadgeForm);
+$("#badgeProgressMode").addEventListener("change", () => {
+  configureBadgeFormFields(state.badges.find((badge) => badge.id === $("#badgeEditId").value));
+});
 $("#badgeTileSearch").addEventListener("input", renderLogBadgeTiles);
 $("#badgeTilePicker").addEventListener("input", (event) => {
   const input = event.target.closest("[data-log-badge-credit]");
@@ -7376,6 +7289,7 @@ if ("ResizeObserver" in window) {
 }
 
 initializeRichNoteEditors();
+resetBadgeForm();
 renderAll();
 resetChatMessages();
 if (appScriptSyncSettings().trackerCode && appScriptSyncSettings().pin) {

@@ -771,101 +771,6 @@ body.login-mode main {
   background: #fff;
 }
 
-.planning-activity-planner {
-  display: grid;
-  gap: 10px;
-  padding: 12px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: color-mix(in srgb, var(--guide-aqua) 22%, white);
-}
-
-.planning-activity-planner header {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  align-items: center;
-}
-
-.planning-activity-planner h3 {
-  margin: 0;
-  color: var(--guide-blue-dark);
-}
-
-.planning-activity-list {
-  display: grid;
-  gap: 8px;
-}
-
-.planning-activity-row {
-  display: grid;
-  grid-template-columns: auto minmax(150px, 0.62fr) minmax(0, 1fr) auto;
-  gap: 10px;
-  align-items: start;
-  padding: 8px;
-  border: 1px solid color-mix(in srgb, var(--category-accent, var(--line)) 34%, white);
-  border-left: 6px solid var(--category-accent, var(--guide-blue-dark));
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--category-fill, white) 50%, white);
-}
-
-.planning-activity-row strong {
-  display: inline-grid;
-  min-width: 34px;
-  min-height: 34px;
-  place-items: center;
-  border-radius: 999px;
-  color: #fff;
-  background: var(--guide-blue-dark);
-  font-size: 0.86rem;
-}
-
-.planning-activity-goal {
-  display: grid;
-  grid-template-columns: 38px minmax(0, 1fr);
-  gap: 8px;
-  align-items: center;
-  min-height: 44px;
-}
-
-.planning-activity-goal img {
-  width: 38px;
-  height: 38px;
-  object-fit: contain;
-}
-
-.planning-activity-goal span {
-  display: grid;
-  gap: 2px;
-  min-width: 0;
-  color: var(--guide-blue-dark);
-  font-size: 0.82rem;
-  font-weight: 900;
-  line-height: 1.15;
-}
-
-.planning-activity-goal small {
-  color: var(--muted);
-  font-size: 0.7rem;
-  font-weight: 750;
-}
-
-.planning-activity-row textarea {
-  min-height: 62px;
-}
-
-.planning-activity-actions {
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: 6px;
-}
-
-.planning-activity-actions .quiet-button {
-  min-height: 30px;
-  padding: 5px 8px;
-  font-size: 0.72rem;
-}
-
 .badge-plan-row {
   min-height: 78px;
   display: grid;
@@ -941,8 +846,7 @@ body.login-mode main {
 }
 
 .itinerary-stat,
-.itinerary-block,
-.itinerary-activity {
+.itinerary-block {
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: #fff;
@@ -973,62 +877,6 @@ body.login-mode main {
 
 .itinerary-block h3 {
   margin-top: 0;
-}
-
-.itinerary-activity-list {
-  display: grid;
-  gap: 10px;
-  counter-reset: itinerary;
-}
-
-.itinerary-activity {
-  display: grid;
-  grid-template-columns: 52px minmax(0, 1fr);
-  gap: 12px;
-  align-items: start;
-  padding: 13px;
-}
-
-.itinerary-activity.has-badge-goal {
-  border-color: color-mix(in srgb, var(--category-accent, var(--guide-blue-dark)) 45%, white);
-  border-left: 7px solid var(--category-accent, var(--guide-blue-dark));
-  background: color-mix(in srgb, var(--category-fill, var(--mist)) 45%, white);
-}
-
-.itinerary-activity-goal {
-  display: inline-grid;
-  place-items: center;
-  width: 44px;
-  height: 44px;
-  border-radius: var(--radius);
-  background: #fff;
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--category-accent, var(--guide-blue-dark)) 24%, white);
-}
-
-.itinerary-activity-goal img {
-  width: 38px;
-  height: 38px;
-  object-fit: contain;
-}
-
-.itinerary-goal-number {
-  display: inline-grid;
-  width: 34px;
-  height: 34px;
-  place-items: center;
-  border-radius: 999px;
-  color: #fff;
-  background: var(--category-accent, var(--guide-blue-dark));
-  font-weight: 950;
-}
-
-.itinerary-goal-label {
-  display: inline-flex;
-  margin-bottom: 5px;
-  color: var(--category-accent, var(--guide-blue-dark));
-  font-size: 0.78rem;
-  font-weight: 950;
-  text-transform: uppercase;
 }
 
 .itinerary-badge-chip {
@@ -3467,21 +3315,5 @@ th:last-child {
 
   .compact-input {
     max-width: none;
-  }
-}
-
-@media (max-width: 680px) {
-  .planning-activity-row {
-    grid-template-columns: auto minmax(0, 1fr);
-  }
-
-  .planning-activity-goal,
-  .planning-activity-row textarea,
-  .planning-activity-actions {
-    grid-column: 2;
-  }
-
-  .planning-activity-actions {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }

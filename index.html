@@ -7,7 +7,7 @@
     <title>Tracker</title>
     <link rel="icon" type="image/png" href="./assets/girl-guides-trefoil-icon.png" />
     <link rel="apple-touch-icon" href="./assets/girl-guides-trefoil-icon-1024.png" />
-    <link rel="stylesheet" href="./styles.css?v=20260716-delete-completed-meetings" />
+    <link rel="stylesheet" href="./styles.css?v=20261205-tracker-fixes" />
     <script src="https://apis.google.com/js/api.js" async defer></script>
     <script src="https://accounts.google.com/gsi/client" async defer></script>
   </head>
@@ -251,7 +251,6 @@
                 </div>
               </div>
               <div id="planningBadgeChecklist" class="planning-badge-checklist"></div>
-              <div id="planningActivityPlanner" class="planning-activity-planner"></div>
               <div class="form-footer">
                 <button class="quiet-button" id="planningReset" type="button">New plan</button>
                 <button class="primary-button" type="submit">Save weekly plan</button>
@@ -334,7 +333,7 @@
         <section class="surface itinerary-page">
           <div class="section-heading">
             <div>
-              <p class="eyebrow">Meeting itinerary</p>
+              <p class="eyebrow">Meeting overview</p>
               <h2 id="itineraryTitle">Today</h2>
             </div>
             <button class="primary-button" id="returnFromItinerary" type="button">Return home</button>
@@ -588,12 +587,16 @@
                 </select>
               </label>
               <label>
-                Criteria needed to earn
+                <span id="badgeRequiredLabel">Credits needed to earn</span>
                 <input id="badgeRequired" type="number" min="1" step="1" value="1" required />
               </label>
+              <label id="badgeMaxCreditsField">
+                Maximum tracked credits
+                <input id="badgeMaxCredits" type="number" min="1" step="1" value="1" required />
+              </label>
               <label>
-                Badge criteria
-                <textarea id="badgeRequirements" rows="9" placeholder="One criterion per line" required></textarea>
+                Badge criteria <span class="optional-label">Required for Select criteria</span>
+                <textarea id="badgeRequirements" rows="9" placeholder="One criterion per line"></textarea>
               </label>
               <button class="primary-button" type="submit">Save badge</button>
             </form>
@@ -937,7 +940,7 @@
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
     <script src="./branch-badge-catalog.js?v=20260612-branch-catalog"></script>
     <script src="./badge-knowledge.js?v=20260612-sync-protection"></script>
-    <script src="./app.js?v=20260716-delete-completed-meetings"></script>
+    <script src="./app.js?v=20261206-choice-voice-limits"></script>
   </body>
 </html>
 
