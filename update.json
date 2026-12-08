@@ -1,7 +1,7 @@
 {
-  "version": "1.0.15",
+  "version": "1.0.16",
   "assets": {
-    "win32": "https://github.com/AidenCarr5/embersguide/releases/download/v1.0.15/Embers-Tracker-Setup-1.0.15.exe",
-    "darwin": "https://github.com/AidenCarr5/embersguide/releases/download/v1.0.15/Embers-Tracker-1.0.15.dmg"
+    "win32": "https://github.com/AidenCarr5/embersguide/releases/download/v1.0.16/Embers-Tracker-Setup-1.0.16.exe",
+    "darwin": "https://github.com/AidenCarr5/embersguide/releases/download/v1.0.16/Embers-Tracker-1.0.16.dmg"
   }
 }
