@@ -79,7 +79,6 @@ function positiveCreditCount(value, fallback) {
 function officialCreditLimits(branch, badge) {
   const limits = BRANCH_CREDIT_LIMITS[branch];
   if (!limits) return null;
-  if (badge.name === "Take Action") return { requiredCount: 3, maxCredits: 3, fixed: true };
   if (badge.area === "Take Action" && badge.name === "Your Action") return { requiredCount: 3, maxCredits: 6, fixed: true };
   if (badge.area === "Take Action" && ["Your Voice", "Your Choice"].includes(badge.name)) {
     return branch === "embers"
@@ -311,7 +310,7 @@ function officialSiteBadges(branchKey = currentBranchKey()) {
   return branchOfficialSiteBadges(branch).map((badge) => {
     const limits = officialCreditLimits(branch, badge);
     if (!limits) return badge;
-    if (badge.name === badge.area && badge.name !== "Take Action") {
+    if (badge.name === badge.area) {
       return { ...badge, themeBadgeRollup: true };
     }
     return {
@@ -1917,10 +1916,6 @@ function isProgramAreaBadge(badge) {
   return badge.area && badge.name === badge.area && !badge.maxCredits;
 }
 
-function isFixedTakeActionBadge(badge) {
-  return badge.name === "Take Action" && hasFixedBadgeCreditLimit(badge);
-}
-
 function hasFixedBadgeCreditLimit(badge) {
   return badge.fixedCreditLimit === true && !isCustomBadge(badge);
 }
@@ -2217,16 +2212,12 @@ function automaticBadgeCredits(kidId, badge, throughDate = null) {
   });
   const requirementsById = new Map(badge.requirements.map((requirement) => [requirement.id, requirement]));
   const baselineRequirements = [...new Set(baselineIds)].map((id) => requirementsById.get(id) || { id, title: "Previously recorded credit" });
-  // Take Action keeps its separate three-credit rule, including credit from its themes.
-  const relatedBadges = isFixedTakeActionBadge(badge)
-    ? state.badges.filter((item) => item.id !== badge.id && item.area === badge.area && !isCustomBadge(item))
-    : [];
-  const creditForEvent = (event, item) => eventCreditsKidForBadge(event, kidId, item.id) ? badgeCreditCount(event, item) : 0;
   const eventCredits = allAttendanceEvents({ includeScheduled: true })
     .sort((a, b) => String(a.date).localeCompare(String(b.date)))
     .filter((event) => !throughDate || String(event.date) <= throughDate)
+    .filter((event) => eventCreditsKidForBadge(event, kidId, badge.id))
     .flatMap((event) => {
-      const count = Math.max(creditForEvent(event, badge), relatedBadges.reduce((sum, item) => sum + creditForEvent(event, item), 0));
+      const count = badgeCreditCount(event, badge);
       return Array.from({ length: count }, (_, index) => ({
         id: `${badge.id}-event-${event.id}-${index + 1}`,
         title: `Event credit ${count > 1 ? index + 1 : ""}: ${event.title || formatDate(event.date) || "Untitled event"}`.replace("  ", " "),
